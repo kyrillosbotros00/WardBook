@@ -256,6 +256,34 @@ def test_remove_asset(session, cairo):
     assert session.get(Asset, asset.Id) is None
 
 
+@pytest.fixture
+def saved_asset(tmp_path, fields):
+    """Commit one product and return its ID with the session factory."""
+    sessions = open_database(tmp_path / "assets.db")
+    with sessions.begin() as session:
+        account = save_account(session, fields)
+        asset_id = add_asset(session, account, "PACS", "5.0").Id
+    return sessions, asset_id
+
+
+def test_remove_asset_in_fresh_session(saved_asset):
+    """Remove a product loaded without its account."""
+    sessions, asset_id = saved_asset
+    with sessions.begin() as session:
+        remove_asset(session, session.get(Asset, asset_id))
+    with sessions() as session:
+        assert session.get(Asset, asset_id) is None
+
+
+def test_change_version_in_fresh_session(saved_asset):
+    """Update a product loaded without its account."""
+    sessions, asset_id = saved_asset
+    with sessions.begin() as session:
+        change_version(session, session.get(Asset, asset_id), "5.1")
+    with sessions() as session:
+        assert session.get(Asset, asset_id).Version__c == "5.1"
+
+
 @pytest.mark.parametrize("model", [Account, Asset])
 def test_database_rejects_duplicate(session, cairo, model):
     """Bypass the save functions to prove SQLite enforces uniqueness."""

@@ -3,7 +3,10 @@
   <form method="post" class="sheet">
     <input type="hidden" name="revision" value="{{ revision }}">
     <label>Product
-      <select name="Product__c">
+      <select name="Product__c" required>
+        {% if form.action == "add" and form.Product__c not in available %}
+        <option value="" selected disabled>Choose a product</option>
+        {% endif %}
         {% for name in available %}
         <option value="{{ name }}"{% if form.Product__c == name %} selected{% endif %}>{{ name }}</option>
         {% endfor %}

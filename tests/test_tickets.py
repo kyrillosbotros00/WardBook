@@ -229,7 +229,7 @@ def test_read_only_on_create(session, ticket, field):
         ("EscalationKey__c", []),
         ("EscalationReason__c", 0),
         ("ProductVersion__c", 3),
-        ("Type", None),
+        ("Type", 42),
         ("OriginalType__c", []),
     ],
 )
@@ -430,3 +430,24 @@ def test_invalid_filter_before_database(session, filters, field):
         list_cases(session, **filters)
     check_error(error.value, "INVALID_FIELD", field)
     assert not session.in_transaction()
+
+
+@pytest.mark.parametrize("kind", [None, "Problem"])
+def test_null_optional_fields(session, ticket, kind):
+    """Store nulls as empty and default a null original type to the reported type."""
+    optional = {
+        "SuppliedName": None,
+        "SuppliedEmail": None,
+        "ProductVersion__c": None,
+        "Description": None,
+        "Transcript__c": None,
+        "Type": kind,
+        "OriginalType__c": None,
+        "EscalationReason__c": None,
+        "EscalationKey__c": None,
+        "Language__c": None,
+    }
+    case = create_case(session, ticket | optional)
+    session.refresh(case)
+    expected = dict(optional, OriginalType__c=kind)
+    assert {field: getattr(case, field) for field in optional} == expected

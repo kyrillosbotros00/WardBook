@@ -189,12 +189,10 @@ def _check_case_fields(fields: dict) -> None:
 def _case_values(fields: dict) -> dict:
     """Validate agent fields and keep the original classification."""
     _check_case_fields(fields)
-    for field, value in fields.items():
-        if value is None and field in ("ProductVersion__c", "EscalationKey__c"):
-            continue
+    values = {field: value for field, value in fields.items() if value is not None}
+    for field, value in values.items():
         _check_text(field, value)
 
-    values = fields.copy()
     values.setdefault("OriginalType__c", values.get("Type"))
     if not (values.get("EscalationKey__c") or "").strip():
         values["EscalationKey__c"] = None

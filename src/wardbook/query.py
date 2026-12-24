@@ -5,7 +5,7 @@ import re
 from datetime import UTC, date, datetime
 
 from lark import Lark, UnexpectedInput
-from sqlalchemy import func, literal, or_, select
+from sqlalchemy import String, cast, func, literal, or_, select
 from sqlalchemy.orm import Session
 
 from wardbook.models import Account, Asset, Case, Country
@@ -141,7 +141,8 @@ def _fields(model):
 def _lookup(fields, field):
     """Resolve selections, filters and sorts against the same allowlist."""
     if field.lower() not in fields:
-        raise RecordError("INVALID_FIELD", f"Cannot read field {field}.", [str(field)])
+        field = field[:60]
+        raise RecordError("INVALID_FIELD", f"Cannot read field {field}.", [field])
     return fields[field.lower()]
 
 
@@ -169,7 +170,8 @@ def _value(name, kind, token):
         if kind is date and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", token):
             return date.fromisoformat(token)
         if kind is datetime and re.fullmatch(
-            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:Z|[+-]\d\d:[0-5]\d)", token
+            r"\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):\d\d:\d\d(?:\.\d{3}\+0000|Z|[+-]\d\d:[0-5]\d)",
+            token,
         ):
             return datetime.fromisoformat(token).astimezone(UTC).replace(tzinfo=None)
     except ValueError, OverflowError:
@@ -180,7 +182,8 @@ def _value(name, kind, token):
 def _comparable(column):
     """Use the same text order in WHERE and ORDER BY."""
     if column.type.python_type is str:
-        return column.collate("UNICODE_NOCASE")
+        # Keep SQLite from substituting a binary join key for a collated field.
+        return cast(column, String).collate("UNICODE_NOCASE")
     return column
 
 

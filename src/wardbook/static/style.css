@@ -65,7 +65,11 @@ dt { font-size: .875rem; }
 dd strong { font-size: 1.25rem; font-variant-numeric: tabular-nums; }
 .product { grid-template-columns: 4rem 1fr auto auto; border-bottom: 2px solid var(--wash); }
 .product form:last-child { grid-column: 4; grid-row: 1; }
-.product details[open] { grid-column: 1 / -1; grid-row: 2; }
+@media (width > 46rem) {
+  .product details { display: contents; }
+  .product summary { grid-column: 3; grid-row: 1; }
+  .product details::details-content, .product .sheet { grid-column: 1 / -1; }
+}
 summary { list-style: none; width: fit-content; padding-block: .625rem; }
 details .sheet { background: var(--wash); padding: 1rem; margin-bottom: 1rem; }
 @media (max-width: 46rem) {
@@ -77,4 +81,5 @@ details .sheet { background: var(--wash); padding: 1rem; margin-bottom: 1rem; }
   .product strong { grid-column: 2 / -1; }
   .product form:last-child { grid-row: 2; }
   .product details { grid-column: 2 / 4; }
+  .product details[open] { grid-column: 1 / -1; grid-row: 2; }
 }

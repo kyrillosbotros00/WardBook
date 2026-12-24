@@ -2,7 +2,7 @@
 {% block title %}{{ account.Name }} · {{ account.Site }}{% endblock %}
 {% block content %}
 <div class="heading">
-  <h1><bdi dir="auto">{{ account.Name }}</bdi> · <bdi dir="auto">{{ account.Site }}</bdi> branch</h1>
+  <h1><bdi dir="auto">{{ account.Name }}</bdi>&nbsp;· <bdi dir="auto">{{ account.Site }}</bdi> branch</h1>
   <a href="/customers/{{ account.Id }}/edit">Edit customer</a>
 </div>
 {% if rejected %}

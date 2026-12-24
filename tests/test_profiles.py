@@ -99,6 +99,43 @@ def test_duplicate_accented_name(session, fields):
     assert error.value.code == "DUPLICATE_VALUE"
 
 
+def test_accented_initial_ignores_case(session, fields):
+    """Changing only the accented letter's case still identifies the branch."""
+    save_account(session, dict(fields, Name="École St. John's"))
+    with pytest.raises(RecordError) as error:
+        save_account(session, dict(fields, Name="école St. John's"))
+    assert error.value.code == "DUPLICATE_VALUE"
+
+
+def test_duplicate_in_another_country(session, cairo, fields):
+    """Country is not part of the branch identity."""
+    with pytest.raises(RecordError) as error:
+        save_account(session, dict(fields, BillingCountry="United Arab Emirates"))
+    assert error.value.code == "DUPLICATE_VALUE"
+
+
+def test_two_sessions_keep_branch_unique(tmp_path, fields):
+    """Edits to different fields must leave the stored branch unique."""
+    sessions = open_database(tmp_path / "edits.db")
+    with sessions.begin() as session:
+        account_id = save_account(session, fields).Id
+
+    with sessions() as first, sessions() as second:
+        original = first.get(Account, account_id)
+        stale = second.get(Account, account_id)
+        save_account(first, dict(fields, Name="École St. John's"), original)
+        first.commit()
+        save_account(second, dict(fields, Site="Dubai"), stale)
+        second.commit()
+
+    with sessions() as session:
+        stored = session.get(Account, account_id)
+        duplicate = dict(fields, Name=stored.Name, Site=stored.Site)
+        with pytest.raises(RecordError) as error:
+            save_account(session, duplicate)
+        assert error.value.code == "DUPLICATE_VALUE"
+
+
 def test_another_branch(session, cairo, fields):
     """The same customer can have the same product in Dubai."""
     dubai = save_account(
@@ -183,18 +220,30 @@ def test_refused_edit_preserves_profile(session, cairo, fields, country):
     assert (dubai.Site, dubai.BillingCountry) == ("Dubai", "United Arab Emirates")
 
 
-def test_refused_version_change(session, cairo):
+@pytest.mark.parametrize("version", ["5", "v5.0", "5.0.", "5.0.3.1.2", "٥.٠"])
+def test_refused_version_change(session, cairo, version):
     """Keep the old version and allow the next correction."""
     asset = add_asset(session, cairo, "ERP", "5.0")
     with pytest.raises(RecordError) as error:
-        change_version(session, asset, "v5.0")
+        change_version(session, asset, version)
     assert error.value.code == "INVALID_FIELD"
+    assert error.value.fields == ["Version__c"]
+    assert error.value.message == "A version looks like 5.0 or 5.0.3.1123"
     assert asset.Version__c == "5.0"
     session.expire_all()
     assert asset.Version__c == "5.0"
     assert change_version(session, asset, " 5.1 ") is asset
     session.expire_all()
     assert asset.Version__c == "5.1"
+
+
+@pytest.mark.parametrize("version", ["5.0", " 5.0.3 ", "5.0.3.1123", ""])
+def test_changed_version(session, cairo, version):
+    """Persist every supported version format when editing an installation."""
+    asset = add_asset(session, cairo, "ERP", "4.2")
+    change_version(session, asset, version)
+    session.expire_all()
+    assert asset.Version__c == (version.strip() or None)
 
 
 def test_remove_asset(session, cairo):

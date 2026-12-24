@@ -607,3 +607,45 @@ def test_failed_insert_hides_ticket_values(session, ticket):
         session.flush()
     message = str(error.value)
     assert all(value not in message for value in values.values())
+
+
+def test_long_agent_text_survives_commit(session, ticket):
+    """Keep long multilingual text intact in every unrestricted agent field."""
+    text = "  مرحبًا 👋\r\nCafé  " * 10_000
+    fields = dict.fromkeys(
+        [
+            "Subject",
+            "SuppliedName",
+            "SuppliedEmail",
+            "Description",
+            "Transcript__c",
+            "EscalationReason__c",
+            "EscalationKey__c",
+            "Language__c",
+        ],
+        text,
+    )
+    case = create_case(session, ticket | fields)
+    session.commit()
+    assert {field: getattr(case, field) for field in fields} == fields
+
+
+def test_long_resolution_survives_commit(session, ticket):
+    """Preserve the entire resolution when closing a ticket."""
+    case = create_case(session, ticket)
+    resolution = "تم الحل 👋 Café\n" * 10_000
+    update_case(session, case, "Closed", None, resolution)
+    session.commit()
+    assert case.Resolution__c == resolution
+
+
+def test_failed_update_hides_resolution(session, ticket):
+    """Keep the resolution out of a database error during an update."""
+    first = create_case(session, ticket)
+    second = create_case(session, ticket)
+    resolution = "Demo resolution"
+    second.Resolution__c = resolution
+    second.CaseNumber = first.CaseNumber
+    with pytest.raises(IntegrityError, match="UNIQUE constraint failed") as error:
+        session.flush()
+    assert resolution not in str(error.value)

@@ -10,7 +10,7 @@ Run the tests with `uv run pytest` and check style with `uv run ruff check`.
 
 ## Setup
 
-Set `WARDBOOK_DATA` to choose the database folder (default `data`). Keep real data outside the project folder. Staff and demo commands prompt for a hidden password.
+Set `WARDBOOK_DATA` to a folder only you can use (default `data`). Keep real data outside the project folder. Staff and demo commands prompt for a hidden password.
 
 - `uv run wardbook add-staff sam RIS 3` creates a login for one team. Replace `RIS 3` with `all` for all teams.
 - `uv run wardbook new-token agents` replaces the app’s token and prints it once. Use `live-chat` for the other app.

@@ -153,12 +153,14 @@ def _password() -> str:
             return getpass()
     message = "Enter the password as one line of valid text."
     try:
-        lines = sys.stdin.buffer.read().decode().splitlines()
+        password = sys.stdin.buffer.read().decode()
     except UnicodeDecodeError:
         raise ValueError(message) from None
-    if len(lines) > 1:
+    if password.endswith("\n"):
+        password = password[:-1].removesuffix("\r")
+    if "\n" in password or "\r" in password:
         raise ValueError(message)
-    return lines[0] if lines else ""
+    return password
 
 
 def _validate(args: list[str]) -> None:

@@ -68,7 +68,7 @@ def check_password(session: Session, username: str, password: str) -> Staff | No
     """Perform one Argon2 verification even for an unknown username."""
     staff = session.get(Staff, username) if _valid_text(username) else None
     if not _valid_text(password):
-        return None
+        staff, password = None, ""
     try:
         _hasher.verify(staff.password_hash if staff else _dummy_hash, password)
     except VerifyMismatchError:

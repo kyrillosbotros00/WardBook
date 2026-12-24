@@ -3,12 +3,14 @@
 import os
 import secrets
 import subprocess
+import sys
 import termios
 from concurrent.futures import ThreadPoolExecutor
 from select import select as wait_for_input
 from stat import S_IMODE
 
 import pytest
+from argon2 import PasswordHasher
 from sqlalchemy import select
 
 from wardbook.access import add_staff, check_password, check_token, new_token
@@ -248,3 +250,89 @@ def test_invalid_login_text(session, field):
 def test_invalid_token_text(session):
     """Treat malformed bearer text as invalid."""
     assert check_token(session, "\ud800") is None
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_world_writable_folder(tmp_path, existing):
+    """Reject public write access before creating or changing storage."""
+    database = tmp_path / "wardbook.db"
+    if existing:
+        database.touch()
+        database.chmod(0o644)
+    tmp_path.chmod(0o777)
+    result = run_cli(tmp_path, "new-token", "agents")
+    if existing:
+        assert S_IMODE(database.stat().st_mode) == 0o644
+        assert database.read_bytes() == b""
+    else:
+        assert not list(tmp_path.iterdir())
+    assert result.returncode != 0
+    assert result.stderr == b"Choose a private folder for WardBook data.\n"
+    assert not result.stdout
+
+
+@pytest.mark.parametrize("suffix", ["", "-journal", "-wal", "-shm"])
+def test_storage_link(tmp_path, suffix):
+    """Reject database and side file links without touching their target."""
+    target = tmp_path / "other"
+    target.touch()
+    target.chmod(0o644)
+    link = tmp_path / f"wardbook.db{suffix}"
+    link.symlink_to(target)
+    result = run_cli(tmp_path, "new-token", "agents")
+    assert S_IMODE(target.stat().st_mode) == 0o644
+    assert target.read_bytes() == b""
+    assert link.is_symlink()
+    assert result.returncode != 0
+    assert result.stderr == b"Choose a private folder without database file links.\n"
+    assert not result.stdout
+
+
+def test_private_parent_folders(tmp_path):
+    """Protect every new level and preserve the existing group-writable parent."""
+    tmp_path.chmod(0o775)
+    first = tmp_path / "first"
+    second = first / "second"
+    folder = second / "third"
+    assert run_cli(folder, "new-token", "agents").returncode == 0
+    assert S_IMODE(tmp_path.stat().st_mode) == 0o775
+    assert [S_IMODE(p.stat().st_mode) for p in (first, second, folder)] == [0o700] * 3
+
+
+@pytest.mark.parametrize("suffix", ["\u2028", "\x85", "\f"])
+def test_pipe_preserves_separator(tmp_path, suffix):
+    """Preserve non-CR/LF characters at the end of a password."""
+    password = secrets.token_urlsafe() + suffix
+    result = run_cli(tmp_path, "add-staff", "sam", "all", data=password.encode())
+    assert result.returncode == 0
+    with open_database(tmp_path / "wardbook.db")() as session:
+        assert check_password(session, "sam", password) is not None
+
+
+def test_pipe_rejects_lone_cr(tmp_path):
+    """A lone carriage return must not disappear from a password."""
+    data = secrets.token_urlsafe().encode() + b"\r"
+    result = run_cli(tmp_path, "add-staff", "sam", "all", data=data)
+    assert result.returncode != 0
+    assert result.stderr == b"Enter the password as one line of valid text.\n"
+
+
+@pytest.mark.parametrize("username", ["sam", "unknown"])
+def test_invalid_password_verifies_once(session, username):
+    """Count real Argon2 calls without recording credentials or measuring time."""
+    add_staff(session, "sam", secrets.token_urlsafe())
+    calls = 0
+
+    def count(frame, event, arg):
+        """Count only entries into the real verification function."""
+        nonlocal calls
+        if event == "call" and frame.f_code is PasswordHasher.verify.__code__:
+            calls += 1
+
+    previous = sys.getprofile()
+    try:
+        sys.setprofile(count)
+        assert check_password(session, username, "\ud800") is None
+    finally:
+        sys.setprofile(previous)
+    assert calls == 1

@@ -242,9 +242,9 @@ The database lives in the folder named by the setting `WARDBOOK_DATA`, which is 
 | Make a second token for the same app | Only the second one works |
 | Look for the password and the token in the database file | Neither is there, only their hashes |
 
-- [ ] Write the tests and see them fail
-- [ ] Build `access.py`, the two tables, the command and the demo data
-- [ ] See the tests pass, then commit "feat: staff accounts, tokens and demo data"
+- [x] Write the tests and see them fail
+- [x] Build `access.py`, the two tables, the command and the demo data
+- [x] See the tests pass, then commit "feat: staff accounts, tokens and demo data"
 
 ## Task 5: Sign-in and customer pages
 

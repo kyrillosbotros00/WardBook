@@ -1,5 +1,7 @@
 import csv
+import sqlite3
 from collections import Counter
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -62,6 +64,20 @@ def test_reopening_updates_iraq_zone(tmp_path):
     reopened = open_database(database, changed)
     with reopened() as session:
         assert session.get(Country, "Iraq").Zone == "Zone 2"
+
+
+def test_zone_change_persists_in_original_file(tmp_path):
+    """Read the updated zone from the same SQLite file independently."""
+    database = tmp_path / "countries.db"
+    open_database(database)
+    changed = tmp_path / "changed.csv"
+    original = COUNTRIES.read_text(encoding="utf-8")
+    changed.write_text(original.replace("Iraq,Zone 3", "Iraq,Zone 2"), encoding="utf-8")
+    with closing(sqlite3.connect(database)) as connection:
+        query = "SELECT Zone FROM Country WHERE Name = 'Iraq'"
+        assert connection.execute(query).fetchall() == [("Zone 3",)]
+        open_database(database, changed)
+        assert connection.execute(query).fetchall() == [("Zone 2",)]
 
 
 def test_reopening_removes_countries_missing_from_file(tmp_path):

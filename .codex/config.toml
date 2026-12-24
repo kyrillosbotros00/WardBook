@@ -1,0 +1,72 @@
+# How the GPT-6.3 workers run. A worker can read this file but not change it.
+# .codex/worker.sh starts each worker with the limits named after its role.
+
+model = "gpt-6.3-astra"
+model_reasoning_effort = "medium"
+approval_policy = "never"              # nobody is there to answer, so anything outside the limits fails
+default_permissions = "reviewer"
+
+# Reviewer: sees this folder and the tools it needs, and nothing else on the computer. Changes nothing.
+[permissions.reviewer.filesystem]
+":minimal" = "read"
+":slash_tmp" = "write"
+"/tmp/claude-1000" = "deny"            # Claude's own temporary files
+"/run/systemd/resolve" = "read"        # finding internet addresses
+"/opt/google/chrome" = "read"
+"~/.codex/packages" = "read"           # Codex itself
+"~/.codex/tmp/arg0-linux" = "read"
+"~/.local/bin" = "read"                # uv
+"~/.local/share/uv" = "read"
+"~/.cache/uv" = "write"
+
+[permissions.reviewer.filesystem.":workspace_roots"]
+"." = "read"
+".workers" = "deny"                    # other workers' reports
+
+[permissions.reviewer.network]
+enabled = true
+
+# Security: the same as the reviewer.
+[permissions.security]
+extends = "reviewer"
+
+# Tester: may also change the tests.
+[permissions.tester]
+extends = "reviewer"
+
+[permissions.tester.filesystem.":workspace_roots"]
+"tests" = "write"
+
+# Implementer: may change everything in this folder except git, the plan and the rules.
+[permissions.implementer]
+extends = "reviewer"
+
+[permissions.implementer.filesystem.":workspace_roots"]
+"." = "write"
+".git" = "read"
+".codex" = "read"
+".claude" = "read"
+"plan" = "read"
+"AGENTS.md" = "read"
+"CLAUDE.md" = "read"
+
+# Chrome and the style check need a folder they can write to, also for roles that change nothing here.
+[shell_environment_policy]
+set = { XDG_CONFIG_HOME = "/tmp/wardbook-config", RUFF_CACHE_DIR = "/tmp/wardbook-ruff" }
+
+# Workers get Context7 and nothing else: no Jira, GitHub, mail, open browser windows or helpers of their own.
+[mcp_servers.context7]
+url = "https://mcp.context7.com/mcp"
+default_tools_approval_mode = "approve"
+
+[agents]
+enabled = false
+
+[features]
+apps = false
+browser_use = false
+browser_use_external = false
+computer_use = false
+goals = false
+image_generation = false
+plugins = false

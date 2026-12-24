@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from stat import S_IWOTH
 
-from sqlalchemy import URL, ForeignKey, UniqueConstraint, create_engine, select
+from sqlalchemy import URL, ForeignKey, UniqueConstraint, create_engine, event, select
 from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
@@ -60,12 +60,24 @@ def _private_storage(database: Path) -> None:
             pass
 
 
+def _register_collation(connection, record):
+    """Compare Unicode text consistently on every SQLite connection."""
+
+    def compare(left, right):
+        """Order case-folded strings by code point."""
+        left, right = left.casefold(), right.casefold()
+        return (left > right) - (left < right)
+
+    connection.create_collation("UNICODE_NOCASE", compare)
+
+
 def open_database(database: Path, country_file: Path = COUNTRIES) -> sessionmaker:
     """Create missing tables, refresh country zones and return a session factory."""
     database = database.parent.resolve() / database.name
     _private_storage(database)
     url = URL.create("sqlite", database=str(database))
     engine = create_engine(url, hide_parameters=True)
+    event.listen(engine, "connect", _register_collation)
     with country_file.open(encoding="utf-8", newline="") as source:
         zones = {row["Name"]: row["Zone"] for row in csv.DictReader(source)}
     sessions = sessionmaker(engine)

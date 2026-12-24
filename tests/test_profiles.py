@@ -130,6 +130,7 @@ def test_two_sessions_keep_branch_unique(tmp_path, fields):
 
     with sessions() as session:
         stored = session.get(Account, account_id)
+        assert (stored.Name, stored.Site) == ("École St. John's", "Dubai")
         duplicate = dict(fields, Name=stored.Name, Site=stored.Site)
         with pytest.raises(RecordError) as error:
             save_account(session, duplicate)
@@ -302,3 +303,48 @@ def test_simultaneous_saves(tmp_path, fields, model):
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = [pool.submit(save) for _ in range(2)]
     assert sorted(result.result() for result in results) == ["DUPLICATE_VALUE", "saved"]
+
+
+@pytest.mark.parametrize("model", [Account, Asset])
+def test_refused_save_releases_writer(tmp_path, fields, model):
+    """A second connection can write while the refused session stays open."""
+    sessions = open_database(tmp_path / "writers.db")
+    with sessions.begin() as session:
+        account = save_account(session, fields)
+        add_asset(session, account, "PACS", "")
+        account_id = account.Id
+
+    with sessions() as first, sessions.begin() as second:
+        with pytest.raises(RecordError) as error:
+            if model is Account:
+                save_account(first, fields)
+            else:
+                add_asset(first, first.get(Account, account_id), "PACS", "")
+        assert error.value.code == "DUPLICATE_VALUE"
+        second.connection().exec_driver_sql("PRAGMA busy_timeout=0")
+        save_account(second, dict(fields, Site="Dubai"))
+        assert first.get(Account, account_id).Site == "Cairo"
+
+
+@pytest.mark.parametrize("value", ["invalid", "2026-12-24", 0, datetime.now(UTC)])
+def test_invalid_contract_date_before_database_access(session, fields, value):
+    """Reject non-date values before even looking up the country."""
+    with pytest.raises(RecordError) as error:
+        save_account(session, dict(fields, ContractEndDate__c=value))
+    assert error.value.code == "INVALID_FIELD"
+    assert error.value.fields == ["ContractEndDate__c"]
+    assert error.value.message == "Enter a valid contract end date."
+    assert not session.in_transaction()
+
+
+def test_duplicate_preserves_pending_edit(session, cairo, fields):
+    """Keep an earlier unflushed edit when a product save fails."""
+    add_asset(session, cairo, "PACS", "")
+    session.commit()
+    tomorrow = fields["ContractEndDate__c"] + timedelta(days=1)
+    cairo.ContractEndDate__c = tomorrow
+    with pytest.raises(RecordError) as error:
+        add_asset(session, cairo, "PACS", "")
+    assert error.value.code == "DUPLICATE_VALUE"
+    session.commit()
+    assert cairo.ContractEndDate__c == tomorrow

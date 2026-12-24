@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="heading">
+  <h1>Customers</h1>
+  <a href="/customers/new">Add customer</a>
+</div>
+<form role="search">
+  <label>Customer, branch or country
+    <input type="search" name="q" dir="auto" value="{{ q }}">
+  </label>
+  <button>Search</button>
+  {% if q %}<a href="/customers">Clear</a>{% endif %}
+</form>
+<ul>
+  {% for account in customers %}
+  <li>
+    <a href="/customers/{{ account.Id }}"><bdi dir="auto">{{ account.Name }}</bdi> · <bdi dir="auto">{{ account.Site }}</bdi></a>
+    <bdi dir="auto">{{ account.BillingCountry }}</bdi>
+    <span>{% include "contract.html" %}</span>
+  </li>
+  {% else %}
+  <li>{% if q %}No matches. Try a shorter name or clear the search.{% else %}No customers yet. Choose Add customer to enter the first branch.{% endif %}</li>
+  {% endfor %}
+</ul>
+{% endblock %}

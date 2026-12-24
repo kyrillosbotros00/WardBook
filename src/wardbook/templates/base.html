@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Customers{% endblock %} · WardBook</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <nav aria-label="Staff">
+    <span class="brand">WardBook</span>
+    {% if request.state.staff %}
+      <a href="/customers">Customers</a>
+      <form method="post" action="/sign-out"><button class="plain">Sign out</button></form>
+    {% endif %}
+  </nav>
+</header>
+<main{% if request.scope.path == "/sign-in" %} class="login"{% endif %}>
+  {% if error %}<p role="alert" dir="auto">{{ error }}</p>{% endif %}
+  {% block content %}{% endblock %}
+</main>
+</body>
+</html>

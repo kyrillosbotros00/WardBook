@@ -103,10 +103,10 @@ Throwaway tests on this computer, 24 December 2026:
 | Saudi Arabia, United Arab Emirates, Australia, Taiwan, Türkiye, Iraq | Zone 3 |
 | Move Iraq to Zone 2 in a copy of the list and open the same database again | Iraq is Zone 2 |
 
-- [ ] Create the project with `uv init --package` on Python 3.14 and add the packages
-- [ ] Write the tests and see them fail
-- [ ] Make the country list, the `Country` table and `open_database`
-- [ ] See the tests pass, then commit "feat: project and country list"
+- [x] Create the project with `uv init --package` on Python 3.14 and add the packages
+- [x] Write the tests and see them fail
+- [x] Make the country list, the `Country` table and `open_database`
+- [x] See the tests pass, then commit "feat: project and country list"
 
 ## Task 2: Customer profiles
 

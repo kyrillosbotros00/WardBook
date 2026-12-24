@@ -1,0 +1,432 @@
+"""Ticket rules against independent SQLite files."""
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from threading import Barrier
+
+import pytest
+from sqlalchemy import inspect, select
+from sqlalchemy.exc import IntegrityError
+
+from wardbook.models import Case
+from wardbook.records import (
+    RecordError,
+    add_asset,
+    change_version,
+    create_case,
+    list_cases,
+    save_account,
+    update_case,
+)
+
+
+@pytest.fixture
+def ticket(cairo):
+    """Supply just the required agent fields."""
+    return {"AccountId": cairo.Id, "Product__c": "PACS", "Subject": "Missing images"}
+
+
+def check_error(error, code, field):
+    """Check both the staff message and the agent response."""
+    assert error.code == code
+    assert error.fields == [field]
+    assert field in error.message
+
+
+def test_first_two_numbers_and_status(session, ticket):
+    """Start at 1001 and open both tickets."""
+    cases = [create_case(session, ticket) for _ in range(2)]
+    assert [(c.CaseNumber, c.Status) for c in cases] == [
+        ("00001001", "Open"),
+        ("00001002", "Open"),
+    ]
+    assert cases[0].Id != cases[1].Id
+    assert cases[0].CreatedDate.date() == datetime.now(UTC).date()
+
+
+def test_agent_fields_round_trip(session, ticket):
+    """Preserve the complete summary and Arabic conversation."""
+    values = dict(
+        ticket,
+        SuppliedName="École St. John's",
+        SuppliedEmail="demo@example.org",
+        ProductVersion__c="5.0.3.1123",
+        Description="  Missing images\n  after update  ",
+        Transcript__c="  مرحبا\r\n  أين الصور؟  \n",
+        Type="Question",
+        OriginalType__c="Problem",
+        EscalationReason__c="new_reason",
+        EscalationKey__c="retry",
+        Language__c="ar",
+    )
+    case = create_case(session, values)
+    session.refresh(case)
+    assert {key: getattr(case, key) for key in values} == values
+
+
+@pytest.mark.parametrize(
+    ("name", "site", "country", "product", "team"),
+    [
+        ("Nile Crest Hospital", "Cairo", "Egypt", "PACS", "PACS · Zone 2"),
+        ("Nile Crest Hospital", "Dubai", "United Arab Emirates", "RIS", "RIS · Zone 3"),
+        ("Cedarfall General", "Main", "United States", "ERP", "ERP · Zone 1"),
+    ],
+)
+def test_team_for_branch(session, fields, name, site, country, product, team):
+    """Derive the team without a stored team or zone."""
+    account = save_account(
+        session, dict(fields, Name=name, Site=site, BillingCountry=country)
+    )
+    case = create_case(
+        session, {"AccountId": account.Id, "Product__c": product, "Subject": "Help"}
+    )
+    assert case.account is account
+    assert case.team == team
+    assert not any(
+        "team" in c.key.lower() or "zone" in c.key.lower()
+        for c in inspect(Case).columns
+    )
+
+
+def test_country_change_moves_ticket(session, cairo, fields, ticket):
+    """Recompute the team and zone filter after correcting the branch."""
+    case = create_case(session, ticket)
+    assert case.team == "PACS · Zone 2"
+    save_account(session, dict(fields, BillingCountry="Kuwait"), cairo)
+    assert case.team == "PACS · Zone 3"
+    assert list_cases(session, zone="Zone 2") == []
+    assert list_cases(session, zone="Zone 3") == [case]
+
+
+def test_upgrade_keeps_ticket_version(session, cairo, ticket):
+    """Keep the version reported at creation."""
+    asset = add_asset(session, cairo, "PACS", "5.0")
+    case = create_case(session, dict(ticket, ProductVersion__c="5.0"))
+    change_version(session, asset, "5.1")
+    session.refresh(case)
+    assert case.ProductVersion__c == "5.0"
+
+
+def test_three_attempts_save_once(session, ticket):
+    """Name the repeated key on both retries."""
+    values = dict(ticket, EscalationKey__c="same")
+    case = create_case(session, values)
+    for _ in range(2):
+        with pytest.raises(RecordError) as error:
+            create_case(session, values)
+        check_error(error.value, "DUPLICATE_VALUE", "EscalationKey__c")
+    session.commit()
+    assert list_cases(session) == [case]
+
+
+def simultaneous_calls(sessions, values):
+    """Start twelve independent transactions together."""
+    ready = Barrier(12)
+
+    def send():
+        """Return the saved number or the duplicate code."""
+        with sessions.begin() as session:
+            ready.wait(timeout=3)
+            try:
+                return create_case(session, values).CaseNumber
+            except RecordError as error:
+                check_error(error, "DUPLICATE_VALUE", "EscalationKey__c")
+                return error.code
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        calls = [pool.submit(send) for _ in range(12)]
+    return sorted(call.result() for call in calls)
+
+
+def test_twelve_retries_save_once(sessions, session, ticket):
+    """Allow only one call to claim the key."""
+    session.commit()
+    results = simultaneous_calls(sessions, dict(ticket, EscalationKey__c="same"))
+    assert results == ["00001001"] + ["DUPLICATE_VALUE"] * 11
+    assert len(list_cases(session)) == 1
+
+
+def test_twelve_distinct_numbers(sessions, session, ticket):
+    """Serialize number assignment even without keys."""
+    session.commit()
+    assert simultaneous_calls(sessions, ticket) == [
+        f"{n:08d}" for n in range(1001, 1013)
+    ]
+    assert len(list_cases(session)) == 12
+
+
+@pytest.mark.parametrize("field", ["CaseNumber", "EscalationKey__c"])
+def test_database_enforces_unique_fields(session, ticket, field):
+    """Bypass the save function and collide on just one column."""
+    case = create_case(session, dict(ticket, EscalationKey__c="same"))
+    values = dict(
+        ticket, CaseNumber="00001002", EscalationKey__c="other", Status="Open"
+    )
+    values[field] = getattr(case, field)
+    with pytest.raises(IntegrityError, match=field), session.begin_nested():
+        session.add(Case(**values))
+
+
+@pytest.mark.parametrize(
+    "extra", [{}, {"EscalationKey__c": None}, {"EscalationKey__c": "  "}]
+)
+def test_without_key_saves_both(session, ticket, extra):
+    """Treat absent and empty keys as unkeyed tickets."""
+    for _ in range(2):
+        create_case(session, ticket | extra)
+    assert len(list_cases(session)) == 2
+
+
+def test_uninstalled_product(session, ticket, cairo):
+    """Keep a ticket even when the branch has no assets."""
+    assert not cairo.assets
+    assert create_case(session, ticket).Product__c == "PACS"
+
+
+@pytest.mark.parametrize("field", ["AccountId", "Product__c", "Subject"])
+@pytest.mark.parametrize("extra", [(), (None,), ("  ",)])
+def test_required_ticket_field(session, ticket, field, extra):
+    """Reject absent, null and blank required fields."""
+    del ticket[field]
+    if extra:
+        ticket[field] = extra[0]
+    session.commit()
+    with pytest.raises(RecordError) as error:
+        create_case(session, ticket)
+    check_error(error.value, "REQUIRED_FIELD_MISSING", field)
+    assert not session.in_transaction()
+
+
+@pytest.mark.parametrize(
+    "field", ["Id", "CaseNumber", "CreatedDate", "Status", "Resolution__c"]
+)
+def test_read_only_on_create(session, ticket, field):
+    """Reject attempts to supply system or staff fields."""
+    session.commit()
+    with pytest.raises(RecordError) as error:
+        create_case(session, ticket | {field: None})
+    check_error(error.value, "INSUFFICIENT_ACCESS_OR_READONLY", field)
+    assert not session.in_transaction()
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("team", "PACS"),
+        ("account", {}),
+        ("Product__c", "LIS"),
+        ("Type", "Other"),
+        ("OriginalType__c", "Other"),
+        ("ProductVersion__c", "v5.0"),
+        ("AccountId", 42),
+        ("Product__c", []),
+        ("Subject", False),
+        ("Transcript__c", {}),
+        ("Description", []),
+        ("Language__c", 1),
+        ("SuppliedName", []),
+        ("SuppliedEmail", True),
+        ("EscalationKey__c", []),
+        ("EscalationReason__c", 0),
+        ("ProductVersion__c", 3),
+        ("Type", None),
+        ("OriginalType__c", []),
+    ],
+)
+def test_invalid_agent_field_before_database(session, ticket, field, value):
+    """Validate names, choices and JSON types before looking up the account."""
+    session.commit()
+    with pytest.raises(RecordError) as error:
+        create_case(session, ticket | {field: value})
+    check_error(error.value, "INVALID_FIELD", field)
+    assert not session.in_transaction()
+
+
+def test_unknown_account(session, ticket):
+    """Reject references to missing branches."""
+    with pytest.raises(RecordError) as error:
+        create_case(session, dict(ticket, AccountId="missing"))
+    check_error(error.value, "INVALID_FIELD", "AccountId")
+
+
+@pytest.mark.parametrize(
+    ("status", "kind", "resolution", "field"),
+    [
+        ("Pending", None, None, "Status"),
+        (None, None, None, "Status"),
+        ("Open", "Other", None, "Type"),
+        ("Open", [], None, "Type"),
+        ("Open", None, 42, "Resolution__c"),
+    ],
+)
+def test_invalid_staff_field(session, ticket, status, kind, resolution, field):
+    """Reject bad staff edits before loading the stored ticket."""
+    case = create_case(session, ticket)
+    session.commit()
+    with pytest.raises(RecordError) as error:
+        update_case(session, case, status, kind, resolution)
+    check_error(error.value, "INVALID_FIELD", field)
+    assert not session.in_transaction()
+
+
+@pytest.mark.parametrize("resolution", [None, "", " \n "])
+def test_close_needs_resolution(session, ticket, resolution):
+    """A failed close leaves all fields alone."""
+    case = create_case(session, ticket)
+    with pytest.raises(RecordError) as error:
+        update_case(session, case, "Closed", "Problem", resolution)
+    check_error(error.value, "REQUIRED_FIELD_MISSING", "Resolution__c")
+    session.refresh(case)
+    assert (case.Status, case.Type) == ("Open", None)
+
+
+def test_reopen_keeps_resolution(session, ticket):
+    """Reopening without new text keeps the solution."""
+    case = create_case(session, ticket)
+    update_case(session, case, "Closed", None, "Fixed")
+    update_case(session, case, "Open", None, "")
+    session.refresh(case)
+    assert (case.Status, case.Resolution__c) == ("Open", "Fixed")
+
+
+def test_type_change_keeps_original(session, ticket):
+    """Default the agent classification from Type and preserve it."""
+    case = create_case(session, dict(ticket, Type="Problem"))
+    update_case(session, case, "Open", "Question", None)
+    session.refresh(case)
+    assert (case.Type, case.OriginalType__c) == ("Question", "Problem")
+
+
+def test_filters_and_newest_first(session, ticket):
+    """Combine filters and order the matching tickets newest first."""
+    first = create_case(session, ticket)
+    second = create_case(session, dict(ticket, Product__c="RIS"))
+    update_case(session, second, "In progress", None, None)
+    third = create_case(session, ticket)
+    assert list_cases(session) == [third, second, first]
+    assert list_cases(session, product="PACS") == [third, first]
+    assert list_cases(session, status="Open") == [third, first]
+    assert list_cases(session, "RIS", "Zone 2", "In progress") == [second]
+    assert list_cases(session, "RIS", "Zone 2", "Open") == []
+
+
+@pytest.fixture
+def saved_case(session, ticket):
+    """Commit an open ticket with a draft resolution."""
+    case = create_case(session, dict(ticket, EscalationKey__c="same"))
+    update_case(session, case, "Open", None, "Draft")
+    case_id = case.Id
+    session.commit()
+    return case_id
+
+
+@pytest.mark.parametrize("close_first", [True, False])
+def test_concurrent_close_and_clear(sessions, saved_case, close_first):
+    """Refuse whichever edit would leave a closed ticket without text."""
+    close = ("Closed", None, "Draft")
+    clear = ("Open", None, "")
+    with sessions() as first, sessions() as second:
+        stale = second.get(Case, saved_case)
+        update_case(
+            first, first.get(Case, saved_case), *(close if close_first else clear)
+        )
+        first.commit()
+        with pytest.raises(RecordError) as error:
+            update_case(second, stale, *(clear if close_first else close))
+        check_error(error.value, "REQUIRED_FIELD_MISSING", "Resolution__c")
+        second.commit()
+    with sessions() as session:
+        case = session.get(Case, saved_case)
+        assert case.Status == ("Closed" if close_first else "Open")
+        assert case.Resolution__c == ("Draft" if close_first else None)
+
+
+def test_stale_edit_returns_saved_values(sessions, saved_case):
+    """Keep another session's status and return the merged row."""
+    with sessions() as first, sessions() as second:
+        stale = second.get(Case, saved_case)
+        update_case(first, first.get(Case, saved_case), "In progress", None, "New")
+        first.commit()
+        saved = update_case(second, stale, "Open", "Problem", "Draft")
+        assert (saved.Status, saved.Type, saved.Resolution__c) == (
+            "In progress",
+            "Problem",
+            "New",
+        )
+        second.refresh(saved)
+        assert (saved.Status, saved.Type, saved.Resolution__c) == (
+            "In progress",
+            "Problem",
+            "New",
+        )
+
+
+@pytest.mark.parametrize("failure", ["duplicate", "missing", "close"])
+def test_failed_ticket_releases_writer(sessions, saved_case, ticket, failure):
+    """Leave the refused session open while another connection writes."""
+    with sessions() as first, sessions.begin() as second:
+        with pytest.raises(RecordError):
+            if failure == "duplicate":
+                create_case(first, dict(ticket, EscalationKey__c="same"))
+            elif failure == "missing":
+                create_case(first, dict(ticket, AccountId="missing"))
+            else:
+                update_case(first, first.get(Case, saved_case), "Closed", None, "")
+        second.connection().exec_driver_sql("PRAGMA busy_timeout=0")
+        create_case(second, ticket)
+
+
+def test_failed_saves_keep_earlier_edits(session, saved_case, ticket):
+    """Keep pending changes through create and update failures."""
+    case = session.get(Case, saved_case)
+    case.Type = "Problem"
+    with pytest.raises(RecordError):
+        create_case(session, dict(ticket, EscalationKey__c="same"))
+    case.Status = "In progress"
+    with pytest.raises(RecordError):
+        update_case(session, case, "Closed", None, "")
+    session.commit()
+    assert (case.Type, case.Status) == ("Problem", "In progress")
+
+
+def test_caller_owns_commit(session, saved_case, ticket):
+    """Rollback undoes both kinds of ticket save."""
+    update_case(session, session.get(Case, saved_case), "Closed", None, "Fixed")
+    create_case(session, ticket)
+    session.rollback()
+    assert session.scalars(select(Case.Status)).all() == ["Open"]
+
+
+def test_loaded_team_tracks_another_session(sessions, saved_case, fields):
+    """An already displayed ticket follows a branch correction on the next read."""
+    with sessions() as reader, sessions.begin() as writer:
+        case = reader.get(Case, saved_case)
+        assert case.team == "PACS · Zone 2"
+        branch = writer.get(Case, saved_case).account
+        save_account(writer, dict(fields, BillingCountry="Kuwait"), branch)
+        writer.commit()
+        assert case.team == "PACS · Zone 3"
+
+
+def test_returned_case_matches_saved_row(session, ticket):
+    """A refresh must not change any field of the returned ticket."""
+    case = create_case(session, ticket)
+    values = {c.key: getattr(case, c.key) for c in inspect(Case).columns}
+    session.refresh(case)
+    assert {key: getattr(case, key) for key in values} == values
+
+
+@pytest.mark.parametrize(
+    ("filters", "field"),
+    [
+        ({"product": "LIS"}, "Product__c"),
+        ({"zone": 42}, "Zone__c"),
+        ({"status": []}, "Status"),
+    ],
+)
+def test_invalid_filter_before_database(session, filters, field):
+    """Validate filter choices before binding any query parameters."""
+    with pytest.raises(RecordError) as error:
+        list_cases(session, **filters)
+    check_error(error.value, "INVALID_FIELD", field)
+    assert not session.in_transaction()

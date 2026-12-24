@@ -1,14 +1,15 @@
-"""Save customer profiles and their products."""
+"""Save customer profiles, products and support tickets."""
 
 import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import date, datetime
 
+from sqlalchemy import Integer, cast, func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
-from wardbook.models import Account, Asset, Country
+from wardbook.models import Account, Asset, Case, Country
 
 
 class RecordError(Exception):
@@ -43,6 +44,18 @@ def _save(session: Session, message: str, fields: list[str]):
         ):
             raise RecordError("DUPLICATE_VALUE", message, fields) from None
         raise
+
+
+def _apply_edits(session: Session, record: Account | Case, values: dict) -> None:
+    """Apply only the caller's changes to the latest stored row."""
+    changes = {
+        field: value
+        for field, value in values.items()
+        if getattr(record, field) != value
+    }
+    session.refresh(record)
+    for field, value in changes.items():
+        setattr(record, field, value)
 
 
 def _check_profile(session: Session, fields: dict) -> None:
@@ -88,24 +101,18 @@ def save_account(
             account = Account(**values)
             session.add(account)
         else:
-            changes = {
-                key: value
-                for key, value in values.items()
-                if getattr(account, key) != value
-            }
-            session.refresh(account)
-            for key, value in changes.items():
-                setattr(account, key, value)
+            _apply_edits(session, account, values)
         account._branch_key = f"{account.Name}\n{account.Site}".casefold()
     return account
 
 
-def _version(value: str | None) -> str | None:
+def _version(value: str | None, field: str = "Version__c") -> str | None:
     """Accept two to four numbers or an unknown version."""
     value = (value or "").strip()
     if value and not re.fullmatch(r"[0-9]+(?:\.[0-9]+){1,3}", value):
+        label = "A version" if field == "Version__c" else field
         raise RecordError(
-            "INVALID_FIELD", "A version looks like 5.0 or 5.0.3.1123", ["Version__c"]
+            "INVALID_FIELD", f"{label} looks like 5.0 or 5.0.3.1123", [field]
         )
     return value or None
 
@@ -134,3 +141,139 @@ def remove_asset(session: Session, asset: Asset) -> None:
     account = session.get(Account, asset.AccountId)
     account.assets.remove(asset)
     session.flush()
+
+
+_READ_ONLY = {"Id", "CaseNumber", "CreatedDate", "Status", "Resolution__c"}
+_TYPES = ("Question", "Problem")
+_CHOICES = {
+    "Zone__c": ("Zone 1", "Zone 2", "Zone 3"),
+    "Product__c": ("PACS", "RIS", "ERP"),
+    "Type": _TYPES,
+    "OriginalType__c": _TYPES,
+    "Status": ("Open", "In progress", "Closed"),
+}
+
+
+def _check_text(field: str, value: str) -> None:
+    """Check a ticket value before passing it to SQLite."""
+    if not isinstance(value, str):
+        raise RecordError("INVALID_FIELD", f"Enter text for {field}.", [field])
+    if field in _CHOICES and value not in _CHOICES[field]:
+        choices = ", ".join(_CHOICES[field])
+        raise RecordError(
+            "INVALID_FIELD", f"Choose one of these for {field}: {choices}.", [field]
+        )
+
+
+def _check_case_fields(fields: dict) -> None:
+    """Check field names and required values before looking up the branch."""
+    for field in fields:
+        if field in _READ_ONLY:
+            raise RecordError(
+                "INSUFFICIENT_ACCESS_OR_READONLY",
+                f"You cannot set {field} on a new ticket.",
+                [field],
+            )
+        if field not in Case.__table__.columns:
+            raise RecordError(
+                "INVALID_FIELD", f"There is no ticket field named {field}.", [field]
+            )
+    for field in ("AccountId", "Product__c", "Subject"):
+        value = fields.get(field)
+        if value is None or (isinstance(value, str) and not value.strip()):
+            raise RecordError(
+                "REQUIRED_FIELD_MISSING", f"{field} is required.", [field]
+            )
+
+
+def _case_values(fields: dict) -> dict:
+    """Validate agent fields and keep the original classification."""
+    _check_case_fields(fields)
+    for field, value in fields.items():
+        if value is None and field in ("ProductVersion__c", "EscalationKey__c"):
+            continue
+        _check_text(field, value)
+
+    values = fields.copy()
+    values.setdefault("OriginalType__c", values.get("Type"))
+    if not (values.get("EscalationKey__c") or "").strip():
+        values["EscalationKey__c"] = None
+    values["ProductVersion__c"] = _version(
+        values.get("ProductVersion__c"), "ProductVersion__c"
+    )
+    return values
+
+
+def create_case(session: Session, fields: dict) -> Case:
+    """Assign the next number while holding the SQLite writer."""
+    values = _case_values(fields)
+    with _save(
+        session, "A ticket already uses this EscalationKey__c.", ["EscalationKey__c"]
+    ):
+        account = session.get(Account, values["AccountId"], populate_existing=True)
+        if account is None:
+            raise RecordError(
+                "INVALID_FIELD",
+                "Choose an existing branch for AccountId.",
+                ["AccountId"],
+            )
+        last = session.scalar(select(func.max(cast(Case.CaseNumber, Integer))))
+        case = Case(**values, account=account, CaseNumber=f"{(last or 1000) + 1:08d}")
+        session.add(case)
+    return case
+
+
+def update_case(
+    session: Session, case: Case, status: str, type: str | None, resolution: str | None
+) -> Case:
+    """Merge staff edits with the latest ticket before checking closure."""
+    _check_text("Status", status)
+    if type is not None:
+        _check_text("Type", type)
+    if resolution is not None:
+        _check_text("Resolution__c", resolution)
+    if not (resolution or "").strip():
+        resolution = None
+
+    with _save(session, "", []):
+        if case.Status == "Closed" and status != "Closed" and resolution is None:
+            resolution = case.Resolution__c
+        values = {"Status": status, "Type": type, "Resolution__c": resolution}
+        _apply_edits(session, case, values)
+        if case.Status == "Closed" and not (case.Resolution__c or "").strip():
+            raise RecordError(
+                "REQUIRED_FIELD_MISSING",
+                "Enter Resolution__c before closing the ticket.",
+                ["Resolution__c"],
+            )
+    return case
+
+
+def list_cases(
+    session: Session,
+    product: str | None = None,
+    zone: str | None = None,
+    status: str | None = None,
+) -> list[Case]:
+    """List matching tickets newest first using the current branch zones."""
+    for field, value in (
+        ("Product__c", product),
+        ("Zone__c", zone),
+        ("Status", status),
+    ):
+        if value is not None:
+            _check_text(field, value)
+    query = (
+        select(Case)
+        .options(joinedload(Case.account))
+        .execution_options(populate_existing=True)
+    )
+    if product is not None:
+        query = query.where(Case.Product__c == product)
+    if zone is not None:
+        query = query.join(Case.account).join(Country).where(Country.Zone == zone)
+    if status is not None:
+        query = query.where(Case.Status == status)
+    return session.scalars(
+        query.order_by(Case.CreatedDate.desc(), Case.CaseNumber.desc())
+    ).all()

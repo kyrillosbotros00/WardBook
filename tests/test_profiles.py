@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from wardbook.models import Account, Asset, open_database
 from wardbook.records import (
     RecordError,
+    _save,
     add_asset,
     change_version,
     remove_asset,
@@ -403,3 +404,32 @@ def test_duplicate_preserves_pending_edit(session, cairo, fields):
     assert error.value.code == "DUPLICATE_VALUE"
     session.commit()
     assert cairo.ContractEndDate__c == tomorrow
+
+
+@pytest.mark.parametrize("failure", [KeyboardInterrupt, RuntimeError])
+def test_failed_save_releases_writer(saved_asset, failure):
+    """Undo flushed work and let another connection write before the session closes."""
+    sessions, asset_id = saved_asset
+    interruption = failure()
+    with sessions() as first, sessions.begin() as second:
+        asset = first.get(Asset, asset_id)
+        with pytest.raises(failure) as caught, _save(first, "", []):
+            change_version(first, asset, "5.1")
+            raise interruption
+        assert caught.value is interruption
+        assert asset.Version__c == "5.0"
+        second.connection().exec_driver_sql("PRAGMA busy_timeout=0")
+        change_version(second, second.get(Asset, asset_id), "5.2")
+
+
+def test_interrupted_save_preserves_caller_transaction(saved_asset):
+    """Keep the caller's first edit when a later edit is interrupted."""
+    sessions, asset_id = saved_asset
+    with sessions.begin() as session:
+        asset = session.get(Asset, asset_id)
+        change_version(session, asset, "5.1")
+        with pytest.raises(KeyboardInterrupt), _save(session, "", []):
+            change_version(session, asset, "5.2")
+            raise KeyboardInterrupt
+    with sessions() as session:
+        assert session.get(Asset, asset_id).Version__c == "5.1"

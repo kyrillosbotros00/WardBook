@@ -1,10 +1,20 @@
 """SQLite tables and session setup."""
 
 import csv
+import secrets
+import string
+from datetime import UTC, date, datetime
 from pathlib import Path
 
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+from sqlalchemy import ForeignKey, UniqueConstraint, create_engine, select
+from sqlalchemy.orm import (
+    DeclarativeBase,
+    Mapped,
+    mapped_column,
+    object_session,
+    relationship,
+    sessionmaker,
+)
 
 COUNTRIES = Path(__file__).with_name("countries.csv")
 
@@ -37,3 +47,48 @@ def open_database(database: Path, country_file: Path = COUNTRIES) -> sessionmake
                 session.delete(country)
         session.add_all(Country(Name=name, Zone=zone) for name, zone in zones.items())
     return sessions
+
+
+def _new_id() -> str:
+    """Generate an opaque record identifier."""
+    return "".join(
+        secrets.choice(string.ascii_letters + string.digits) for _ in range(18)
+    )
+
+
+class Asset(Base):
+    """One product installed at a branch."""
+
+    __tablename__ = "Asset"
+    __table_args__ = (UniqueConstraint("AccountId", "Product__c"),)
+
+    Id: Mapped[str] = mapped_column(primary_key=True, default=_new_id)
+    CreatedDate: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
+    AccountId: Mapped[str] = mapped_column(ForeignKey("Account.Id"))
+    Product__c: Mapped[str]
+    Version__c: Mapped[str | None]
+
+
+class Account(Base):
+    """One branch of a customer."""
+
+    __tablename__ = "Account"
+
+    Id: Mapped[str] = mapped_column(primary_key=True, default=_new_id)
+    CreatedDate: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
+    Name: Mapped[str]
+    Site: Mapped[str]
+    _branch_key: Mapped[str] = mapped_column(unique=True)
+    BillingCountry: Mapped[str] = mapped_column(ForeignKey("Country.Name"))
+    ContractEndDate__c: Mapped[date]
+    assets: Mapped[list[Asset]] = relationship(cascade="all, delete-orphan")
+
+    @property
+    def Zone__c(self) -> str:
+        """Look up the current zone for this country."""
+        return object_session(self).get(Country, self.BillingCountry).Zone
+
+    @property
+    def ContractActive__c(self) -> bool:
+        """Include the last UTC day of the contract."""
+        return self.ContractEndDate__c >= datetime.now(UTC).date()

@@ -303,6 +303,23 @@ def test_dangling_database_link(tmp_path):
     assert not target.exists()
 
 
+@pytest.mark.parametrize("alias", ["alias", "chain"])
+def test_link_before_parent_uses_one_private_database(tmp_path, alias):
+    """Follow directory links before interpreting the parent component."""
+    (tmp_path / "real" / "child").mkdir(parents=True)
+    (tmp_path / "alias").symlink_to("real/child")
+    (tmp_path / "chain").symlink_to("alias")
+    (tmp_path / "storage").mkdir()
+    result = run_cli(f"{alias}/../storage", "new-token", "agents", cwd=tmp_path)
+    assert result.returncode == 0
+    database = tmp_path / "real" / "storage" / "wardbook.db"
+    assert database.stat().st_size > 0
+    assert S_IMODE(database.stat().st_mode) == 0o600
+    assert not (tmp_path / "storage" / "wardbook.db").exists()
+    with open_database(database)() as session:
+        assert check_token(session, result.stdout.decode().strip()) == "agents"
+
+
 def test_link_to_world_writable_folder(tmp_path):
     """Check the target folder's permissions before creating the database."""
     target = tmp_path / "public"

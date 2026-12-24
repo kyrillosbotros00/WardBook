@@ -1,0 +1,189 @@
+"""Set up staff, app access and the optional demo."""
+
+import os
+import sys
+from datetime import UTC, date, datetime, timedelta
+from getpass import GetPassWarning, getpass
+from pathlib import Path
+from warnings import catch_warnings
+
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+
+from wardbook.access import PRODUCTS, add_staff, new_token
+from wardbook.models import Account, open_database
+from wardbook.records import (
+    RecordError,
+    _save,
+    add_asset,
+    create_case,
+    save_account,
+    update_case,
+)
+
+
+def next_year(today: date) -> date:
+    """Use February 28 for a leap-day anniversary."""
+    if (today.month, today.day) == (2, 29):
+        today = today.replace(day=28)
+    return today.replace(year=today.year + 1)
+
+
+def _profiles(session: Session, today: date) -> dict[str, Account]:
+    """Save the seven branches and index them by country."""
+    branches = {}
+    for name, site, country, assets in [
+        (
+            "Nile Crest Hospital",
+            "Cairo",
+            "Egypt",
+            {"PACS": "5.0.3.1123", "RIS": "5.1.0.96"},
+        ),
+        (
+            "Nile Crest Hospital",
+            "Dubai",
+            "United Arab Emirates",
+            {"PACS": "4.2.7.880", "RIS": "4.1.2.310"},
+        ),
+        ("Clinique Beaulac", "Main", "France", {"RIS": "5.1.0.96"}),
+        (
+            "Cedarfall General",
+            "Main",
+            "United States",
+            {"PACS": "5.0.2.640", "RIS": "5.0.1.77", "ERP": "4.3.1.205"},
+        ),
+        ("Harborlight Clinic", "Beirut", "Lebanon", {"PACS": None}),
+        ("Acacia Plains Hospital", "Main", "Kenya", {"PACS": "3.8.9.200"}),
+        ("Old Quay Radiology", "Perth", "Australia", {"PACS": "5.0.1.900"}),
+    ]:
+        end = today - timedelta(days=30) if country == "Australia" else next_year(today)
+        fields = {
+            "Name": name,
+            "Site": site,
+            "BillingCountry": country,
+            "ContractEndDate__c": end,
+        }
+        branch = save_account(session, fields)
+        for product, version in assets.items():
+            add_asset(session, branch, product, version)
+        branches[country] = branch
+    return branches
+
+
+def _tickets(session: Session, branches: dict[str, Account]) -> None:
+    """Report three invented problems in their original chat languages."""
+
+    def report(country, product, **fields):
+        """Copy the version installed on the day of the chat."""
+        branch = branches[country]
+        asset = next(a for a in branch.assets if a.Product__c == product)
+        return create_case(
+            session,
+            dict(
+                AccountId=branch.Id,
+                Product__c=product,
+                ProductVersion__c=asset.Version__c,
+                Type="Problem",
+                EscalationReason__c="not_grounded",
+                EscalationKey__c=f"demo-{product}",
+                **fields,
+            ),
+        )
+
+    report(
+        "Lebanon",
+        "PACS",
+        SuppliedName="ريما نادر",
+        SuppliedEmail="rima@harborlight.example",
+        Subject="Viewer closes by itself",
+        Language__c="ar",
+        Description="يغلق عارض الصور عند فتح أي دراسة على جهاز واحد، حتى بعد إعادة تشغيله.",
+        Transcript__c="ريما: كل ما افتح دراسة بيسكّر العارض لحاله.\nالدعم: عم تصير على كل الأجهزة؟\nريما: بس على جهاز الاستقبال، حتى بعد ما أعدت تشغيله.",
+    )
+    dubai = report(
+        "United Arab Emirates",
+        "RIS",
+        SuppliedName="Dana Noor",
+        SuppliedEmail="dana@nilecrest.example",
+        Subject="Worklist shows yesterday's patients",
+        Language__c="en",
+        Description="Both reception desks still see yesterday’s bookings with Today selected.",
+        Transcript__c="Dana: Today’s list still shows yesterday’s bookings.\nSupport: Does refreshing the date filter help?\nDana: No, I tried it on both desks.",
+    )
+    update_case(session, dubai, "In progress", dubai.Type, None)
+    main = report(
+        "United States",
+        "ERP",
+        SuppliedName="Robin Vale",
+        SuppliedEmail="robin@cedarfall.example",
+        Subject="Invoice export stops at page 2",
+        Language__c="en",
+        Description="The invoice preview has six pages but the PDF ends after page two.",
+        Transcript__c="Robin: I only get two pages in the invoice PDF.\nSupport: How many pages are in the preview?\nRobin: All six are there.",
+    )
+    update_case(
+        session,
+        main,
+        "Closed",
+        main.Type,
+        "Cleared the saved page range of 1–2 and verified that all six pages exported.",
+    )
+
+
+def load_demo(session: Session, password: str) -> None:
+    """Reserve the writer before checking for customers and save one batch."""
+    with _save(session, "WardBook already has customers", []):
+        if session.scalar(select(Account.Id).limit(1)) is not None:
+            raise ValueError("WardBook already has customers")
+        add_staff(session, "manager", password)
+        branches = _profiles(session, datetime.now(UTC).date())
+        _tickets(session, branches)
+        for product in PRODUCTS:
+            for zone in ("1", "2", "3"):
+                add_staff(session, product.lower() + zone, password, product, zone)
+
+
+def _password() -> str:
+    """Hide terminal input and accept redirected input without echo."""
+    if not sys.stdin.isatty():
+        return sys.stdin.readline().rstrip("\r\n")
+    with catch_warnings(action="error", category=GetPassWarning):
+        return getpass()
+
+
+def _run(session: Session, args: list[str]) -> str | None:
+    """Dispatch only the supported command forms."""
+    match args:
+        case ["new-token", app]:
+            return new_token(session, app)
+        case ["demo"]:
+            load_demo(session, _password())
+        case ["add-staff", username, "all"]:
+            add_staff(session, username, _password())
+        case ["add-staff", username, product, zone]:
+            add_staff(session, username, _password(), product, zone)
+        case _:
+            raise ValueError(
+                "Use add-staff, new-token or demo with the arguments in the README."
+            )
+
+
+def main() -> None:
+    """Print a new token only after the transaction commits."""
+    try:
+        folder = Path(os.getenv("WARDBOOK_DATA", "data"))
+        folder.mkdir(parents=True, exist_ok=True)
+        sessions = open_database(folder / "wardbook.db")
+        with sessions.begin() as session:
+            token = _run(session, sys.argv[1:])
+    except (RecordError, ValueError) as error:
+        sys.exit(str(error))
+    except GetPassWarning:
+        sys.exit("Use a terminal that can hide the password.")
+    except EOFError, KeyboardInterrupt:
+        sys.exit("Setup cancelled.")
+    except OSError, SQLAlchemyError:
+        sys.exit("Could not open or save the WardBook database.")
+    if token:
+        print(token)

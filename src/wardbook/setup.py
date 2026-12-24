@@ -11,8 +11,8 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from wardbook.access import PRODUCTS, add_staff, new_token
-from wardbook.models import Account, open_database
+from wardbook.access import PRODUCTS, add_staff, new_token, validate_app, validate_staff
+from wardbook.models import Account, Staff, open_database
 from wardbook.records import (
     RecordError,
     _save,
@@ -136,6 +136,8 @@ def load_demo(session: Session, password: str) -> None:
     with _save(session, "WardBook already has customers", []):
         if session.scalar(select(Account.Id).limit(1)) is not None:
             raise ValueError("WardBook already has customers")
+        if session.scalar(select(Staff.username).limit(1)) is not None:
+            raise ValueError("WardBook already has staff accounts")
         add_staff(session, "manager", password)
         branches = _profiles(session, datetime.now(UTC).date())
         _tickets(session, branches)
@@ -146,23 +148,30 @@ def load_demo(session: Session, password: str) -> None:
 
 def _password() -> str:
     """Hide terminal input and accept redirected input without echo."""
-    if not sys.stdin.isatty():
-        return sys.stdin.readline().rstrip("\r\n")
-    with catch_warnings(action="error", category=GetPassWarning):
-        return getpass()
+    if sys.stdin.isatty():
+        with catch_warnings(action="error", category=GetPassWarning):
+            return getpass()
+    message = "Enter the password as one line of valid text."
+    try:
+        lines = sys.stdin.buffer.read().decode().splitlines()
+    except UnicodeDecodeError:
+        raise ValueError(message) from None
+    if len(lines) > 1:
+        raise ValueError(message)
+    return lines[0] if lines else ""
 
 
-def _run(session: Session, args: list[str]) -> str | None:
-    """Dispatch only the supported command forms."""
+def _validate(args: list[str]) -> None:
+    """Reject invalid arguments before opening storage or prompting."""
     match args:
         case ["new-token", app]:
-            return new_token(session, app)
+            validate_app(app)
         case ["demo"]:
-            load_demo(session, _password())
+            return
         case ["add-staff", username, "all"]:
-            add_staff(session, username, _password())
+            validate_staff(username, None, None)
         case ["add-staff", username, product, zone]:
-            add_staff(session, username, _password(), product, zone)
+            validate_staff(username, product, zone)
         case _:
             raise ValueError(
                 "Use add-staff, new-token or demo with the arguments in the README."
@@ -171,12 +180,19 @@ def _run(session: Session, args: list[str]) -> str | None:
 
 def main() -> None:
     """Print a new token only after the transaction commits."""
+    args = sys.argv[1:]
     try:
-        folder = Path(os.getenv("WARDBOOK_DATA", "data"))
-        folder.mkdir(parents=True, exist_ok=True)
+        _validate(args)
+        folder = Path(os.getenv("WARDBOOK_DATA") or "data")
         sessions = open_database(folder / "wardbook.db")
         with sessions.begin() as session:
-            token = _run(session, sys.argv[1:])
+            if args[0] == "new-token":
+                token = new_token(session, args[1])
+            elif args[0] == "demo":
+                load_demo(session, _password())
+            else:
+                team = args[2:] if len(args) == 4 else []
+                add_staff(session, args[1], _password(), *team)
     except (RecordError, ValueError) as error:
         sys.exit(str(error))
     except GetPassWarning:
@@ -185,5 +201,10 @@ def main() -> None:
         sys.exit("Setup cancelled.")
     except OSError, SQLAlchemyError:
         sys.exit("Could not open or save the WardBook database.")
-    if token:
-        print(token)
+    if args[0] == "new-token":
+        try:
+            line = (token + "\n").encode()
+            if os.write(1, line) != len(line):
+                raise OSError
+        except OSError:
+            sys.exit("Run new-token again because the token could not be displayed.")

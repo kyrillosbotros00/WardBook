@@ -189,9 +189,9 @@ Throwaway tests on this computer, 24 December 2026:
 | Reopen a closed ticket | Saved, and the resolution text stays |
 | Change the type from Problem to Question | `OriginalType__c` is still Problem |
 
-- [ ] Write the tests and see them fail
-- [ ] Build the table and the three functions
-- [ ] See the tests pass, then commit "feat: tickets and teams"
+- [x] Write the tests and see them fail
+- [x] Build the table and the three functions
+- [x] See the tests pass, then commit "feat: tickets and teams"
 
 ## Task 4: Staff accounts, tokens and demo data
 

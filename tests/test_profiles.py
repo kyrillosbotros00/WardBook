@@ -50,6 +50,47 @@ def test_cairo_zone(cairo):
     assert cairo.Zone__c == "Zone 2"
 
 
+def test_new_profile_normalizes_display_names(session, fields):
+    """Store single spaces in both names on first save."""
+    account = save_account(
+        session, dict(fields, Name=" Nile  Crest Hospital ", Site=" Cairo  Main ")
+    )
+    session.refresh(account)
+    assert (account.Name, account.Site) == ("Nile Crest Hospital", "Cairo Main")
+
+
+def test_profile_edit_keeps_new_product(session, cairo, fields):
+    """An edit before commit keeps the product installed on the same branch."""
+    product_id = add_asset(session, cairo, "PACS", "5.0").Id
+    saved = save_account(session, dict(fields, Site="Dubai"), cairo)
+    assert [asset.Id for asset in saved.assets] == [product_id]
+    session.commit()
+    assert [asset.Id for asset in saved.assets] == [product_id]
+
+
+def test_unchanged_save_returns_concurrent_edits(tmp_path, fields):
+    """Submitting an unchanged profile returns the other session's corrections."""
+    sessions = open_database(tmp_path / "unchanged.db")
+    with sessions.begin() as session:
+        account_id = save_account(session, fields).Id
+
+    with sessions() as first, sessions() as second:
+        stale = second.get(Account, account_id)
+        updated = dict(
+            fields,
+            Name="École St. John's",
+            Site="Dubai",
+            BillingCountry="United Arab Emirates",
+            ContractEndDate__c=fields["ContractEndDate__c"] - timedelta(days=1),
+        )
+        save_account(first, updated, first.get(Account, account_id))
+        first.commit()
+
+        returned = save_account(second, fields, stale)
+        assert returned.Id == account_id
+        assert {key: getattr(returned, key) for key in fields} == updated
+
+
 @pytest.mark.parametrize(("days", "active"), [(-1, False), (0, True), (1, True)])
 def test_contract_includes_last_utc_day(session, fields, days, active):
     """A contract expires the day after its end date."""

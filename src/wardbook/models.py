@@ -126,3 +126,23 @@ class Case(Base):
         """Route the ticket using the branch's current country."""
         zone = select(Country.Zone).join(Account).where(Account.Id == self.AccountId)
         return f"{self.Product__c} · {object_session(self).scalar(zone)}"
+
+
+class Staff(Base):
+    """A staff login with both filters unset for all teams."""
+
+    __tablename__ = "Staff"
+
+    username: Mapped[str] = mapped_column(primary_key=True)
+    password_hash: Mapped[str]
+    product: Mapped[str | None]
+    zone: Mapped[str | None]
+
+
+class AppToken(Base):
+    """One current token digest per connected app."""
+
+    __tablename__ = "AppToken"
+
+    app: Mapped[str] = mapped_column(primary_key=True)
+    token_hash: Mapped[str]

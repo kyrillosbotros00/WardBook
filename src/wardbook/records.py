@@ -3,6 +3,7 @@
 import re
 import sqlite3
 from contextlib import contextmanager
+from datetime import date, datetime
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -23,13 +24,17 @@ class RecordError(Exception):
 @contextmanager
 def _save(session: Session, message: str, fields: list[str]):
     """Reserve the SQLite writer before opening a rollback point for this save."""
+    session.flush()  # Keep earlier edits in the caller's transaction.
     connection = session.connection()
-    if not connection.connection.driver_connection.in_transaction:
+    started = not connection.connection.driver_connection.in_transaction
+    if started:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
     try:
         with session.begin_nested():
             yield
     except IntegrityError as error:
+        if started:
+            connection.exec_driver_sql("ROLLBACK")
         if error.orig.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_UNIQUE:
             raise
         raise RecordError("DUPLICATE_VALUE", message, fields) from None
@@ -43,10 +48,16 @@ def _check_profile(session: Session, fields: dict) -> None:
         ("BillingCountry", "Country"),
         ("ContractEndDate__c", "Contract end date"),
     ):
-        if not str(fields.get(field) or "").strip():
+        if fields.get(field) is None or not str(fields[field]).strip():
             raise RecordError(
                 "REQUIRED_FIELD_MISSING", f"{label} is required.", [field]
             )
+
+    end = fields["ContractEndDate__c"]
+    if not isinstance(end, date) or isinstance(end, datetime):
+        raise RecordError(
+            "INVALID_FIELD", "Enter a valid contract end date.", ["ContractEndDate__c"]
+        )
 
     country = fields["BillingCountry"]
     if session.get(Country, country) is None:
@@ -67,6 +78,13 @@ def save_account(
         if account is None:
             account = Account()
             session.add(account)
+        else:
+            old_name, old_site = account.Name, account.Site
+            session.refresh(account, ["Name", "Site", "_branch_key"])
+            if name == old_name:
+                name = account.Name
+            if site == old_site:
+                site = account.Site
         account.Name = name
         account.Site = site
         account._branch_key = f"{name}\n{site}".casefold()

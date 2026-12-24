@@ -124,5 +124,6 @@ def change_version(session: Session, asset: Asset, version: str | None) -> Asset
 
 def remove_asset(session: Session, asset: Asset) -> None:
     """Remove an installed product from its branch."""
-    session.get(Account, asset.AccountId).assets.remove(asset)
+    account = session.get(Account, asset.AccountId)
+    account.assets.remove(asset)
     session.flush()

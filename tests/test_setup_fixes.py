@@ -3,14 +3,16 @@
 import os
 import secrets
 import subprocess
+import termios
 from concurrent.futures import ThreadPoolExecutor
+from select import select as wait_for_input
 from stat import S_IMODE
 
 import pytest
 from sqlalchemy import select
 
 from wardbook.access import add_staff, check_password, check_token, new_token
-from wardbook.models import Country, Staff, open_database
+from wardbook.models import Account, Country, Staff, open_database
 from wardbook.setup import load_demo
 
 
@@ -26,6 +28,36 @@ def run_cli(folder, *args, data=b"", cwd=None, stdout=subprocess.PIPE):
         umask=0o002,
         check=False,
     )
+
+
+def test_hidden_terminal_password(tmp_path):
+    """A real terminal disables echo at the prompt and restores it after login setup."""
+    password = secrets.token_urlsafe()
+    master, slave = os.openpty()
+    with (
+        os.fdopen(master, "rb", buffering=0),
+        os.fdopen(slave, "rb", buffering=0),
+        subprocess.Popen(
+            ["wardbook", "add-staff", "sam", "all"],
+            env=dict(os.environ, WARDBOOK_DATA=str(tmp_path)),
+            stdin=slave,
+            stderr=slave,
+            stdout=subprocess.PIPE,
+            start_new_session=True,
+        ) as process,
+    ):
+        try:
+            assert wait_for_input([master], [], [], 10)[0]
+            assert os.read(master, 256) == b"Password: "
+            assert not termios.tcgetattr(slave)[3] & termios.ECHO
+            os.write(master, password.encode() + b"\n")
+            assert process.wait(timeout=10) == 0
+            assert termios.tcgetattr(slave)[3] & termios.ECHO
+        finally:
+            if process.poll() is None:
+                process.kill()
+    with open_database(tmp_path / "wardbook.db")() as session:
+        assert check_password(session, "sam", password) is not None
 
 
 def test_private_storage(tmp_path):
@@ -86,6 +118,31 @@ def test_demo_keeps_app_token(session):
     assert check_token(session, token) == "agents"
 
 
+def test_demo_command_refuses_existing_staff(tmp_path):
+    """Preserve an unrelated staff login and explain the refusal."""
+    password = secrets.token_urlsafe().encode()
+    created = run_cli(tmp_path, "add-staff", "sam", "all", data=password)
+    assert created.returncode == 0
+    database = tmp_path / "wardbook.db"
+    before = database.read_bytes()
+    result = run_cli(tmp_path, "demo", data=secrets.token_urlsafe().encode())
+    assert result.returncode != 0
+    assert result.stderr == b"WardBook already has staff accounts\n"
+    assert database.read_bytes() == before
+
+
+@pytest.mark.parametrize("args", [("demo",), ("add-staff", "sam", "all")])
+def test_multiline_input_saves_nothing(tmp_path, args):
+    """Never create accounts using just the first line of a password."""
+    data = secrets.token_urlsafe().encode() + b"\r\n" + secrets.token_urlsafe().encode()
+    result = run_cli(tmp_path, *args, data=data)
+    assert result.returncode != 0
+    assert result.stderr == b"Enter the password as one line of valid text.\n"
+    with open_database(tmp_path / "wardbook.db")() as session:
+        assert session.scalar(select(Staff)) is None
+        assert session.scalar(select(Account)) is None
+
+
 @pytest.mark.parametrize("suffix", [b"\nextra", b"\n\n", b"\xff"])
 def test_invalid_pipe(tmp_path, suffix):
     """Reject extra lines and invalid UTF-8 without echoing input."""
@@ -107,6 +164,24 @@ def test_closed_pipe(tmp_path):
         result.stderr
         == b"Run new-token again because the token could not be displayed.\n"
     )
+
+
+def test_rotation_after_closed_pipe(tmp_path):
+    """A failed display happens after revocation and a retry restores access."""
+    old = run_cli(tmp_path, "new-token", "agents")
+    assert old.returncode == 0
+    read, write = os.pipe()
+    os.close(read)
+    with os.fdopen(write, "wb") as output:
+        failed = run_cli(tmp_path, "new-token", "agents", stdout=output)
+    assert failed.returncode != 0
+    sessions = open_database(tmp_path / "wardbook.db")
+    with sessions() as session:
+        assert check_token(session, old.stdout.decode().strip()) is None
+    retry = run_cli(tmp_path, "new-token", "agents")
+    assert retry.returncode == 0
+    with sessions() as session:
+        assert check_token(session, retry.stdout.decode().strip()) == "agents"
 
 
 @pytest.mark.parametrize(
@@ -146,6 +221,9 @@ def test_simultaneous_commands(tmp_path):
             for app in ("agents", "live-chat")
         ]
     assert all(call.result().returncode == 0 for call in calls)
+    with open_database(folder / "wardbook.db")() as session:
+        for app, call in zip(("agents", "live-chat"), calls, strict=True):
+            assert check_token(session, call.result().stdout.decode().strip()) == app
 
 
 @pytest.mark.parametrize("field", ["username", "password"])

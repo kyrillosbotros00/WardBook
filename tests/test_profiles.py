@@ -114,7 +114,8 @@ def test_duplicate_in_another_country(session, cairo, fields):
     assert error.value.code == "DUPLICATE_VALUE"
 
 
-def test_two_sessions_keep_branch_unique(tmp_path, fields):
+@pytest.mark.parametrize("name_first", [True, False])
+def test_two_sessions_keep_branch_unique(tmp_path, fields, name_first):
     """Edits to different fields must leave the stored branch unique."""
     sessions = open_database(tmp_path / "edits.db")
     with sessions.begin() as session:
@@ -123,9 +124,11 @@ def test_two_sessions_keep_branch_unique(tmp_path, fields):
     with sessions() as first, sessions() as second:
         original = first.get(Account, account_id)
         stale = second.get(Account, account_id)
-        save_account(first, dict(fields, Name="École St. John's"), original)
+        rename = dict(fields, Name="École St. John's")
+        move = dict(fields, Site="Dubai")
+        save_account(first, rename if name_first else move, original)
         first.commit()
-        save_account(second, dict(fields, Site="Dubai"), stale)
+        save_account(second, move if name_first else rename, stale)
         second.commit()
 
     with sessions() as session:
@@ -135,6 +138,30 @@ def test_two_sessions_keep_branch_unique(tmp_path, fields):
         with pytest.raises(RecordError) as error:
             save_account(session, duplicate)
         assert error.value.code == "DUPLICATE_VALUE"
+
+
+@pytest.mark.parametrize("field", ["BillingCountry", "ContractEndDate__c"])
+def test_saved_profile_matches_database_before_commit(tmp_path, fields, field):
+    """Return the saved zone and contract status after another session edits them."""
+    sessions = open_database(tmp_path / "returned.db")
+    with sessions.begin() as session:
+        account_id = save_account(session, fields).Id
+
+    changes = {
+        "BillingCountry": "United Arab Emirates",
+        "ContractEndDate__c": fields["ContractEndDate__c"] - timedelta(days=1),
+    }
+    with sessions() as first, sessions() as second:
+        original = first.get(Account, account_id)
+        stale = second.get(Account, account_id)
+        save_account(first, fields | {field: changes[field]}, original)
+        first.commit()
+
+        saved = save_account(second, dict(fields, Site="Dubai"), stale)
+        returned = (saved.Zone__c, saved.ContractActive__c)
+        second.refresh(saved)
+        assert getattr(saved, field) == changes[field]
+        assert returned == (saved.Zone__c, saved.ContractActive__c)
 
 
 def test_another_branch(session, cairo, fields):

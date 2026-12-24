@@ -10,8 +10,19 @@ from sqlalchemy import event
 
 from wardbook.models import open_database
 from wardbook.query import run_query
-from wardbook.records import RecordError, create_case, save_account, update_case
+from wardbook.records import (
+    RecordError,
+    add_asset,
+    create_case,
+    save_account,
+    update_case,
+)
 from wardbook.setup import load_demo
+
+
+def assert_named(message, part):
+    """Match the whole name or punctuation token."""
+    assert re.search(rf"(?<!\w){re.escape(part)}(?!\w)", message)
 
 
 @pytest.fixture(scope="module")
@@ -60,12 +71,30 @@ def test_dubai_products(demo):
     ]
 
 
-def test_branch_without_products(session, cairo):
-    """Return an empty result for an existing branch."""
+def test_branch_without_products(session, cairo, fields):
+    """Exclude products installed at another branch."""
+    other = save_account(session, dict(fields, Site="Alexandria"))
+    add_asset(session, other, "RIS", "5.0")
     assert run_query(
         session,
         f"SELECT Product__c, Version__c FROM Asset WHERE AccountId = '{cairo.Id}'",
     ) == {"totalSize": 0, "done": True, "records": []}
+
+
+def test_key_variant_finds_original_ticket(session, cairo):
+    """Reject a retry and return one ticket with the original spelling."""
+    values = {"AccountId": cairo.Id, "Product__c": "RIS", "Subject": "Demo"}
+    ticket = create_case(session, dict(values, EscalationKey__c="demo-RIS"))
+    with pytest.raises(RecordError) as error:
+        create_case(session, dict(values, EscalationKey__c="demo-ris"))
+    assert error.value.code == "DUPLICATE_VALUE"
+    assert error.value.fields == ["EscalationKey__c"]
+    (row,) = run_query(
+        session,
+        "SELECT CaseNumber, EscalationKey__c FROM Case WHERE EscalationKey__c='demo-ris'",
+    )["records"]
+    assert row["CaseNumber"] == ticket.CaseNumber
+    assert row["EscalationKey__c"] == "demo-RIS"
 
 
 def test_number_by_escalation_key(demo):
@@ -133,7 +162,8 @@ def test_wrong_type(demo, field, value):
     with pytest.raises(RecordError) as error:
         run_query(demo, f"SELECT Id FROM {source} WHERE {field} = {value}")
     assert error.value.code == "INVALID_FIELD"
-    assert field in error.value.message and error.value.fields == [field]
+    assert_named(error.value.message, field)
+    assert error.value.fields == [field]
 
 
 @pytest.mark.parametrize(
@@ -162,7 +192,8 @@ def test_unreadable_field(demo, source, field, pattern):
     with pytest.raises(RecordError) as error:
         run_query(demo, pattern.format(source=source, field=field))
     assert error.value.code == "INVALID_FIELD"
-    assert field in error.value.message and error.value.fields == [field]
+    assert_named(error.value.message, field)
+    assert error.value.fields == [field]
 
 
 @pytest.mark.parametrize("source", ["Staff", "Contact", "AppToken", "Country"])
@@ -171,7 +202,8 @@ def test_unknown_object(demo, source):
     with pytest.raises(RecordError) as error:
         run_query(demo, f"SELECT Id FROM {source}")
     assert error.value.code == "MALFORMED_QUERY"
-    assert source in error.value.message and "SELECT" not in error.value.message
+    assert_named(error.value.message, source)
+    assert "SELECT" not in error.value.message
 
 
 @pytest.mark.parametrize(
@@ -196,7 +228,7 @@ def test_unsupported_syntax(demo, query, part):
     with pytest.raises(RecordError) as error:
         run_query(demo, query)
     assert error.value.code == "MALFORMED_QUERY"
-    assert part.lower() in error.value.message.lower()
+    assert_named(error.value.message.lower(), part.lower())
     assert "private" not in error.value.message
 
 
@@ -331,12 +363,12 @@ def test_invalid_condition(demo, suffix, part):
     with pytest.raises(RecordError) as error:
         run_query(demo, "SELECT Id FROM Account " + suffix)
     assert error.value.code == "MALFORMED_QUERY"
-    assert part in error.value.message
+    assert_named(error.value.message, part)
 
 
 def test_duplicate_projection(demo):
     """Avoid silently overwriting a JSON field."""
-    with pytest.raises(RecordError, match="Name") as error:
+    with pytest.raises(RecordError, match=r"\bName\b") as error:
         run_query(demo, "SELECT Name, name FROM Account")
     assert error.value.code == "MALFORMED_QUERY"
 

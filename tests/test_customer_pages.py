@@ -601,3 +601,20 @@ def test_trusted_https_proxy(staff):
             "/sign-in", headers=dict(headers, Origin="http://example.org")
         )
         assert response.status_code == 403
+
+
+def test_two_password_slots(tmp_path):
+    """Keep capacity for two checks even when the workers run sequentially."""
+    import asyncio
+
+    slots = create_app(tmp_path).state.password_slots
+
+    async def check_capacity():
+        """Check both permits without waiting for a worker to start."""
+        assert not slots.locked()
+        async with slots:
+            assert not slots.locked()
+            async with slots:
+                assert slots.locked()
+
+    asyncio.run(check_capacity())

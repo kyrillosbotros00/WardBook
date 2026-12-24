@@ -2,19 +2,23 @@
 
 import json
 import secrets
+from asyncio import Semaphore
 from datetime import date
 from hashlib import sha256
+from http import HTTPStatus
 from pathlib import Path
 from time import monotonic
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from itsdangerous import BadData, URLSafeTimedSerializer
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 
 from wardbook import records
@@ -45,16 +49,20 @@ def unavailable(request, error):
     )
 
 
-def identify(request):
-    """Verify the cookie, server session and current staff account."""
+def login_key(request):
+    """Identify a signed browser session without accessing the database."""
     state = request.app.state
     try:
         nonce = state.signer.loads(request.cookies.get("session", ""), max_age=LIFETIME)
     except BadData:
         return None
-    key = sha256(nonce.encode()).digest()
-    request.state.key = key
-    username, expires = state.logins.get(key, (None, 0))
+    return sha256(nonce.encode()).digest()
+
+
+def identify(request):
+    """Look up the current staff account for a live login."""
+    state = request.app.state
+    username, expires = state.logins.get(login_key(request), (None, 0))
     if expires > monotonic():
         with state.sessions() as db:
             return db.get(Staff, username)
@@ -63,10 +71,40 @@ def identify(request):
 
 def logout(request):
     """Revoke the login even if another browser has the cookie."""
-    request.app.state.logins.pop(getattr(request.state, "key", None), None)
+    request.app.state.logins.pop(login_key(request), None)
     response = RedirectResponse("/sign-in", 303)
     if "session" in request.cookies:
         response.delete_cookie("session")
+    return response
+
+
+def foreign_write(request):
+    """Reject conflicting browser metadata while allowing programmatic clients."""
+    if request.method in {"GET", "HEAD", "OPTIONS"}:
+        return False
+    sites = request.headers.getlist("sec-fetch-site")
+    origins = request.headers.getlist("origin")
+    expected = f"{request.scope['scheme']}://{request.headers.get('host', '')}"
+    if sites and sites != ["same-origin"]:
+        return True
+    return bool(origins) and (
+        len(origins) != 1 or origins[0].lower() != expected.lower()
+    )
+
+
+def page_error(request, error):
+    """Render routing and request errors without echoing submitted values."""
+    status = error.status_code if isinstance(error, StarletteHTTPException) else 422
+    message = {
+        404: "Check the address or return to Customers.",
+        405: "Use the button on the page to submit this change.",
+        415: "Use the form on this page.",
+    }.get(status, "Check your request and try again.")
+    response = render(
+        request, "error", status, title=HTTPStatus(status).phrase, error=message
+    )
+    if isinstance(error, StarletteHTTPException) and error.headers:
+        response.headers.update(error.headers)
     return response
 
 
@@ -77,6 +115,9 @@ def create_app(folder: Path) -> FastAPI:
     app.state.sessions = open_database(folder / "wardbook.db")
     app.state.signer = URLSafeTimedSerializer(secrets.token_bytes(32))
     app.state.logins = {}
+    app.state.password_slots = Semaphore(2)
+    app.add_exception_handler(StarletteHTTPException, page_error)
+    app.add_exception_handler(RequestValidationError, page_error)
     app.add_exception_handler(SQLAlchemyError, unavailable)
 
     @app.middleware("http")
@@ -99,6 +140,27 @@ def create_app(folder: Path) -> FastAPI:
                 title="Form too large",
                 error="Shorten the text and submit the form again.",
             )
+        return response
+
+    @app.middleware("http")
+    async def browser_policy(request, call_next):
+        """Apply origin checks before dispatch and browser protections on every reply."""
+        if foreign_write(request):
+            response = render(
+                request,
+                "error",
+                403,
+                title="Form refused",
+                error="Open WardBook and submit the form there.",
+            )
+        else:
+            response = await call_next(request)
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; style-src 'self'; form-action 'self'; "
+            "frame-ancestors 'none'; base-uri 'none'"
+        )
         return response
 
     app.include_router(pages)
@@ -142,7 +204,8 @@ async def authenticate(request: Request, form: Form):
                 db, form.get("username", ""), form.get("password", "")
             )
 
-    staff = await run_in_threadpool(verify)
+    async with state.password_slots:
+        staff = await run_in_threadpool(verify)
     if staff is None:
         return render(
             request,
@@ -150,6 +213,7 @@ async def authenticate(request: Request, form: Form):
             401,
             error="Check your username and password and try again.",
         )
+    state.logins.pop(login_key(request), None)
     now = monotonic()
     state.logins = {key: entry for key, entry in state.logins.items() if entry[1] > now}
     nonce = secrets.token_urlsafe()
@@ -168,7 +232,8 @@ async def authenticate(request: Request, form: Form):
 
 @pages.post("/sign-out")
 async def sign_out(request: Request):
-    """End this session."""
+    """Consume the size-limited body before revoking the login."""
+    await request.body()
     return logout(request)
 
 

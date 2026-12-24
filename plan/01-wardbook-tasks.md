@@ -145,9 +145,9 @@ Throwaway tests on this computer, 24 December 2026:
 | Versions "5.0", " 5.0.3 ", "5.0.3.1123", empty | Saved without the spaces. Empty means no value |
 | Versions "5", "v5.0", "5.0.", "5.0.3.1.2", "٥.٠" | `INVALID_FIELD`: "A version looks like 5.0 or 5.0.3.1123" |
 
-- [ ] Write the tests and see them fail
-- [ ] Build the two tables and the functions
-- [ ] See the tests pass, then commit "feat: customer profiles"
+- [x] Write the tests and see them fail
+- [x] Build the two tables and the functions
+- [x] See the tests pass, then commit "feat: customer profiles"
 
 ## Task 3: Tickets
 

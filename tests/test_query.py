@@ -10,7 +10,7 @@ from sqlalchemy import event
 
 from wardbook.models import open_database
 from wardbook.query import run_query
-from wardbook.records import RecordError, create_case, save_account
+from wardbook.records import RecordError, create_case, save_account, update_case
 from wardbook.setup import load_demo
 
 
@@ -380,3 +380,75 @@ def test_ticket_count_does_not_change_statement_count(session, cairo):
         assert result["totalSize"] == size
         assert len(statements) == 1
         statements.clear()
+
+
+def test_all_branches_in_name_order(demo):
+    """Keep both Nile Crest branches and sort the entire result."""
+    rows = run_query(demo, "SELECT Id, Name, Site FROM Account ORDER BY Name")["records"]
+    assert [row["Name"] for row in rows] == [
+        "Acacia Plains Hospital",
+        "Cedarfall General",
+        "Clinique Beaulac",
+        "Harborlight Clinic",
+        "Nile Crest Hospital",
+        "Nile Crest Hospital",
+        "Old Quay Radiology",
+    ]
+    assert {row["Site"] for row in rows[4:6]} == {"Cairo", "Dubai"}
+    assert len({row["Id"] for row in rows}) == 7
+
+
+def test_closed_before_cutoff_is_excluded(demo):
+    """Apply the creation cutoff even when status already matches."""
+    tomorrow = datetime.now(UTC).date() + timedelta(days=1)
+    result = run_query(
+        demo,
+        "SELECT CaseNumber FROM Case WHERE Status='Closed' "
+        f"AND CreatedDate >= {tomorrow}T00:00:00Z",
+    )
+    assert result["records"] == []
+
+
+def test_case_parent_id_ignores_case(session, cairo):
+    """Find a ticket by its related account ID regardless of letter case."""
+    ticket = create_case(
+        session, {"AccountId": cairo.Id, "Product__c": "RIS", "Subject": "Demo"}
+    )
+    result = run_query(
+        session, f"SELECT Id FROM Case WHERE Account.Id='{cairo.Id.swapcase()}'"
+    )
+    assert [row["Id"] for row in result["records"]] == [ticket.Id]
+
+
+def test_contract_active_on_last_day(session, cairo):
+    """Include today's UTC expiry in active contracts."""
+    result = run_query(
+        session, "SELECT Id FROM Account WHERE ContractActive__c=true"
+    )
+    assert [row["Id"] for row in result["records"]] == [cairo.Id]
+
+
+def test_closed_case_keeps_original_classification(session, cairo):
+    """Distinguish a corrected type from the agent's initial decision."""
+    ticket = create_case(
+        session,
+        {
+            "AccountId": cairo.Id,
+            "Product__c": "RIS",
+            "Subject": "Demo",
+            "Type": "Question",
+        },
+    )
+    update_case(session, ticket, "Closed", "Problem", "Resolved")
+    (row,) = run_query(
+        session, "SELECT Type, OriginalType__c FROM Case WHERE Status='Closed'"
+    )["records"]
+    assert (row["Type"], row["OriginalType__c"]) == ("Problem", "Question")
+
+
+def test_missing_escalation_key_returns_no_ticket(demo):
+    """A retry for an unknown escalation must not show another ticket."""
+    result = run_query(
+        demo, "SELECT CaseNumber FROM Case WHERE EscalationKey__c='demo-missing'"
+    )
+    assert result["records"] == []

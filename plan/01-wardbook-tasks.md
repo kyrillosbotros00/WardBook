@@ -344,9 +344,9 @@ The database lives in the folder named by the setting `WARDBOOK_DATA`, which is 
 | The objects `Staff` and `Contact` | `MALFORMED_QUERY`, naming the object |
 | OR, LIKE, IN, COUNT, a query inside a query, DELETE, empty text | `MALFORMED_QUERY`, naming the part it can't use |
 
-- [ ] Write the tests and see them fail
-- [ ] Build the query rules and `run_query`
-- [ ] See the tests pass, then commit "feat: query reader"
+- [x] Write the tests and see them fail
+- [x] Build the query rules and `run_query`
+- [x] See the tests pass, then commit "feat: query reader"
 
 ## Task 8: MCP server
 

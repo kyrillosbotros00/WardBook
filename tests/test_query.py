@@ -452,3 +452,53 @@ def test_missing_escalation_key_returns_no_ticket(demo):
         demo, "SELECT CaseNumber FROM Case WHERE EscalationKey__c='demo-missing'"
     )
     assert result["records"] == []
+
+
+def test_asset_parent_id_with_indexed_filter(demo):
+    """Keep Unicode equality when SQLite starts with a single asset."""
+    (asset,) = run_query(demo, "SELECT Id, AccountId FROM Asset LIMIT 1")["records"]
+    result = run_query(
+        demo,
+        f"SELECT Id FROM Asset WHERE Account.Id='{asset['AccountId'].swapcase()}' "
+        f"AND Id='{asset['Id']}' ORDER BY Account.Name LIMIT 1",
+    )
+    assert [row["Id"] for row in result["records"]] == [asset["Id"]]
+
+
+def test_unreadable_field_length(demo):
+    """Bound the field name in both parts of the error."""
+    name = "X" * 16000
+    with pytest.raises(RecordError) as error:
+        run_query(demo, f"SELECT {name} FROM Account")
+    assert error.value.code == "INVALID_FIELD"
+    assert error.value.message == f"Cannot read field {name[:60]}."
+    assert error.value.fields == [name[:60]]
+
+
+def test_created_date_as_cutoff(demo):
+    """Accept a returned timestamp as a lower bound."""
+    (row,) = run_query(
+        demo, "SELECT CreatedDate FROM Case ORDER BY CreatedDate LIMIT 1"
+    )["records"]
+    result = run_query(
+        demo, f"SELECT Id FROM Case WHERE CreatedDate >= {row['CreatedDate']}"
+    )
+    assert result["totalSize"] == 3
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "2026-12-24T24:00:00.000+0000",
+        "2026-02-29T09:30:00.000+0000",
+        "2026-12-24T09:30:00.00+0000",
+        "2026-12-24T09:30:00.000+0100",
+        "2026-12-24T09:30:00.000Z",
+    ],
+)
+def test_invalid_returned_time(demo, value):
+    """Keep the new timestamp spelling exact and check calendar validity."""
+    with pytest.raises(RecordError) as error:
+        run_query(demo, f"SELECT Id FROM Case WHERE CreatedDate >= {value}")
+    assert error.value.code == "INVALID_FIELD"
+    assert error.value.fields == ["CreatedDate"]

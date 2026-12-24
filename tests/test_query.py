@@ -1,0 +1,382 @@
+"""Read the supported SOQL subset against real SQLite databases."""
+
+import json
+import re
+import secrets
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from sqlalchemy import event
+
+from wardbook.models import open_database
+from wardbook.query import run_query
+from wardbook.records import RecordError, create_case, save_account
+from wardbook.setup import load_demo
+
+
+@pytest.fixture(scope="module")
+def demo(tmp_path_factory):
+    """Load the seven branches once for all read-only examples."""
+    sessions = open_database(tmp_path_factory.mktemp("queries") / "demo.db")
+    with sessions.begin() as session:
+        load_demo(session, secrets.token_urlsafe())
+    with sessions() as session:
+        yield session
+
+
+def test_accounts_by_name(demo):
+    """Return only the requested fields in order."""
+    answer = run_query(demo, "SELECT Id, Name, Site FROM Account ORDER BY Name")
+    assert answer["done"] is True
+    assert answer["totalSize"] == len(answer["records"]) == 7
+    first = answer["records"][0]
+    assert list(first) == ["attributes", "Id", "Name", "Site"]
+    assert first["attributes"] == {"type": "Account"}
+    assert first["Id"] and first["Name"] == "Acacia Plains Hospital"
+    assert first["Site"] == "Main"
+
+
+def test_old_quay_contract(demo):
+    """Read the current zone and expired contract together."""
+    (row,) = run_query(
+        demo,
+        "SELECT Zone__c, ContractActive__c FROM Account "
+        "WHERE Name = 'Old Quay Radiology'",
+    )["records"]
+    assert row["Zone__c"] == "Zone 3"
+    assert row["ContractActive__c"] is False
+
+
+def test_dubai_products(demo):
+    """Filter installed versions by related branch."""
+    rows = run_query(
+        demo,
+        "SELECT Product__c, Version__c FROM Asset "
+        "WHERE Account.Site = 'Dubai' ORDER BY Product__c ASC",
+    )["records"]
+    assert [(r["Product__c"], r["Version__c"]) for r in rows] == [
+        ("PACS", "4.2.7.880"),
+        ("RIS", "4.1.2.310"),
+    ]
+
+
+def test_branch_without_products(session, cairo):
+    """Return an empty result for an existing branch."""
+    assert run_query(
+        session,
+        f"SELECT Product__c, Version__c FROM Asset WHERE AccountId = '{cairo.Id}'",
+    ) == {"totalSize": 0, "done": True, "records": []}
+
+
+def test_number_by_escalation_key(demo):
+    """Find the ticket for one escalation."""
+    assert run_query(
+        demo, "SELECT CaseNumber FROM Case WHERE EscalationKey__c = 'demo-RIS'"
+    )["records"] == [{"attributes": {"type": "Case"}, "CaseNumber": "00001002"}]
+
+
+@pytest.mark.parametrize("suffix", ["Z", "+02:00", "-08:00"])
+def test_closed_since_yesterday(demo, suffix):
+    """Return the classification and nested customer for Cedarfall."""
+    yesterday = datetime.now(UTC).date() - timedelta(days=1)
+    result = run_query(
+        demo,
+        "SELECT Type, OriginalType__c, Account.Name FROM Case "
+        f"WHERE Status = 'Closed' AND CreatedDate >= {yesterday}T00:00:00{suffix}",
+    )
+    assert result["records"] == [
+        {
+            "attributes": {"type": "Case"},
+            "Type": "Problem",
+            "OriginalType__c": "Problem",
+            "Account": {"attributes": {"type": "Account"}, "Name": "Cedarfall General"},
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "literal"),
+    [
+        ("École St. John's", r"ÉCOLE ST. JOHN\'S"),
+        ("مدرسة النيل", "مدرسة النيل"),
+        ("Straße", "STRASSE"),
+        ("École\\East", r"\u00e9cole\\east"),
+    ],
+)
+def test_name_lookup(session, fields, name, literal):
+    """Decode SOQL escapes without altering multilingual names."""
+    save_account(session, dict(fields, Name=name))
+    (row,) = run_query(session, f"SELECT Name FROM Account WHERE Name='{literal}'")[
+        "records"
+    ]
+    assert row["Name"] == name
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("ContractEndDate__c", "'tomorrow'"),
+        ("ContractEndDate__c", "wrong"),
+        ("ContractEndDate__c", "2027-02-30"),
+        ("ContractActive__c", "'false'"),
+        ("Name", "true"),
+        ("Name", "FALSE"),
+        ("CreatedDate", "2027-02-30T12:00:00Z"),
+        ("CreatedDate", "2027-01-01T12:00:00+01:60"),
+        ("CreatedDate", "'today'"),
+        ("Account.Name", "false"),
+    ],
+)
+def test_wrong_type(demo, field, value):
+    """Identify the field even for impossible calendar values."""
+    source = "Asset" if "." in field else "Account"
+    with pytest.raises(RecordError) as error:
+        run_query(demo, f"SELECT Id FROM {source} WHERE {field} = {value}")
+    assert error.value.code == "INVALID_FIELD"
+    assert field in error.value.message and error.value.fields == [field]
+
+
+@pytest.mark.parametrize(
+    ("source", "field"),
+    [
+        ("Account", "Unknown"),
+        ("Account", "_branch_key"),
+        ("Case", "Account._branch_key"),
+        ("Asset", "Account.password_hash"),
+        ("Case", "Staff.username"),
+        ("Asset", "AppToken.token_hash"),
+        ("Account", "Account.Name"),
+        ("Case", "team"),
+    ],
+)
+@pytest.mark.parametrize(
+    "pattern",
+    [
+        "SELECT {field} FROM {source}",
+        "SELECT Id FROM {source} WHERE {field} = 'x'",
+        "SELECT Id FROM {source} ORDER BY {field}",
+    ],
+)
+def test_unreadable_field(demo, source, field, pattern):
+    """Apply the same field list to selection, comparison and ordering."""
+    with pytest.raises(RecordError) as error:
+        run_query(demo, pattern.format(source=source, field=field))
+    assert error.value.code == "INVALID_FIELD"
+    assert field in error.value.message and error.value.fields == [field]
+
+
+@pytest.mark.parametrize("source", ["Staff", "Contact", "AppToken", "Country"])
+def test_unknown_object(demo, source):
+    """Name unsupported objects without echoing the request."""
+    with pytest.raises(RecordError) as error:
+        run_query(demo, f"SELECT Id FROM {source}")
+    assert error.value.code == "MALFORMED_QUERY"
+    assert source in error.value.message and "SELECT" not in error.value.message
+
+
+@pytest.mark.parametrize(
+    ("query", "part"),
+    [
+        ("SELECT Id FROM Account WHERE Name='private' OR Site='Main'", "OR"),
+        ("SELECT Id FROM Account WHERE Site LIKE 'Main'", "LIKE"),
+        ("SELECT Id FROM Account WHERE Site IN ('Main')", "IN"),
+        ("SELECT COUNT(Id) FROM Case", "COUNT"),
+        ("SELECT Id, (SELECT Id FROM Asset) FROM Account", "subquery"),
+        ("DELETE FROM Account", "DELETE"),
+        ("  ", "empty"),
+        ("SELECT Id FROM Account ORDER BY Name, Site", ","),
+        ("SELECT Id FROM Account LIMIT -1", "-"),
+        ("SELECT Id FROM Account; DELETE FROM Account", ";"),
+        ("SELECTId FROM Account", "SELECTId"),
+        (r"SELECT Name FROM Account WHERE Name='bad\q'", "escape"),
+    ],
+)
+def test_unsupported_syntax(demo, query, part):
+    """Report the unsupported part in plain words."""
+    with pytest.raises(RecordError) as error:
+        run_query(demo, query)
+    assert error.value.code == "MALFORMED_QUERY"
+    assert part.lower() in error.value.message.lower()
+    assert "private" not in error.value.message
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT Name FROM Account WHERE Name='\ud800'",
+        r"SELECT Name FROM Account WHERE Name='\udfff'",
+        "SELECT " + "(" * 5000 + "Id FROM Account",
+        "SELECT Id FROM Case LIMIT " + "9" * 5000,
+        "SELECT Id FROM Case WHERE Subject='" + "x" * 100000 + "'",
+        "SELECT Id FROM Case WHERE " + " AND ".join(["Status='Open'"] * 1100),
+    ],
+    ids=["unicode", "escape", "nested", "limit", "length", "conditions"],
+)
+def test_invalid_input(demo, query):
+    """Keep parser, encoding and database limits inside the error contract."""
+    with pytest.raises(RecordError):
+        run_query(demo, query)
+
+
+@pytest.mark.parametrize(
+    ("condition", "count"),
+    [("= NuLL", 1), ("!= null", 10), ("!= '5.1.0.96'", 9), ("< '4'", 1)],
+)
+def test_empty_version(demo, condition, count):
+    """Include unknown versions in inequality with a non-null value."""
+    answer = run_query(
+        demo, f"SELECT Version__c FROM Asset WHERE Version__c {condition}"
+    )
+    assert answer["totalSize"] == count
+    if condition == "= NuLL":
+        assert answer["records"][0]["Version__c"] is None
+
+
+def test_computed_fields(demo):
+    """Resolve mixed-case names and use both computations in SQL."""
+    (row,) = run_query(
+        demo,
+        "select account.zone__C, Account.ContractActive__c from ASSET "
+        "where Account.Zone__c > 'zone 1' and account.contractactive__c = TRUE "
+        "order by Account.Zone__c desc limit 1",
+    )["records"]
+    assert row["Account"] == {
+        "attributes": {"type": "Account"},
+        "Zone__c": "Zone 3",
+        "ContractActive__c": True,
+    }
+
+
+def test_sort_active(demo):
+    """Expired contracts come first in ascending boolean order."""
+    (row,) = run_query(
+        demo, "SELECT Site FROM Account ORDER BY ContractActive__c LIMIT 1"
+    )["records"]
+    assert row["Site"] == "Perth"
+
+
+def test_json_dates(demo):
+    """Serialize dates and timestamps before returning the result."""
+    today = datetime.now(UTC).date()
+    answer = run_query(
+        demo,
+        "SELECT ContractEndDate__c, CreatedDate FROM Account "
+        f"WHERE ContractEndDate__c <= {today}",
+    )
+    (row,) = json.loads(json.dumps(answer))["records"]
+    assert row["ContractEndDate__c"] < str(today)
+    assert re.fullmatch(
+        r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}\+0000", row["CreatedDate"]
+    )
+
+
+def test_text_order_on_second_connection(sessions, fields):
+    """Compare and sort by Unicode casefold on a fresh pooled connection."""
+    with sessions.begin() as session:
+        for name in ["Éz", "éa", "Éb"]:
+            save_account(session, dict(fields, Name=name))
+    with sessions() as first, sessions() as second:
+        first.connection()
+        rows = run_query(
+            second, "SELECT Name FROM Account WHERE Name > 'Éa' ORDER BY Name"
+        )["records"]
+        assert [r["Name"] for r in rows] == ["Éb", "Éz"]
+
+
+def test_single_bound_read(demo):
+    """Fetch nested values with one statement and keep literal text out of SQL."""
+    statements = []
+
+    @event.listens_for(demo.connection(), "before_cursor_execute")
+    def capture(conn, cursor, statement, parameters, context, many):
+        """Collect SQL and its separate parameters."""
+        statements.append((statement, parameters))
+
+    answer = run_query(
+        demo,
+        r"SELECT Account.Name, Account.Zone__c FROM Case "
+        r"WHERE Subject != 'x\' OR Id != \'y'",
+    )
+    assert answer["totalSize"] == 3
+    ((sql, parameters),) = statements
+    assert "x' OR Id != 'y" in parameters and "x' OR" not in sql
+
+
+def test_read_preserves_transaction(session, cairo):
+    """Leave pending edits unflushed and let the caller roll back."""
+    cairo.Site = "Pending"
+    (row,) = run_query(session, "SELECT Site FROM Account")["records"]
+    assert row["Site"] == "Cairo"
+    assert cairo in session.dirty
+    session.rollback()
+    assert run_query(session, "SELECT Site FROM Account")["totalSize"] == 0
+
+
+def test_boolean_comparison(demo):
+    """Use false before true for comparisons as well as sorting."""
+    answer = run_query(demo, "SELECT Id FROM Account WHERE ContractActive__c > false")
+    assert answer["totalSize"] == 6
+
+
+@pytest.mark.parametrize(
+    ("suffix", "part"),
+    [
+        ("WHERE Name < null", "null"),
+        ("WHERE " + " AND ".join(["Name='a'"] * 101), "conditions"),
+        ("WHERE Name =", "ends"),
+    ],
+)
+def test_invalid_condition(demo, suffix, part):
+    """Refuse unsupported comparisons and excessive or unfinished conditions."""
+    with pytest.raises(RecordError) as error:
+        run_query(demo, "SELECT Id FROM Account " + suffix)
+    assert error.value.code == "MALFORMED_QUERY"
+    assert part in error.value.message
+
+
+def test_duplicate_projection(demo):
+    """Avoid silently overwriting a JSON field."""
+    with pytest.raises(RecordError, match="Name") as error:
+        run_query(demo, "SELECT Name, name FROM Account")
+    assert error.value.code == "MALFORMED_QUERY"
+
+
+def test_empty_ticket_text(session, cairo):
+    """Treat a stored empty optional string as a missing field."""
+    create_case(
+        session,
+        {
+            "AccountId": cairo.Id,
+            "Product__c": "RIS",
+            "Subject": "Demo",
+            "Description": "",
+        },
+    )
+    (row,) = run_query(
+        session, "SELECT Description FROM Case WHERE Description = null"
+    )["records"]
+    assert row["Description"] is None
+
+
+def test_ticket_count_does_not_change_statement_count(session, cairo):
+    """Read either one or a thousand tickets and their account in one call."""
+    for _ in range(1000):
+        create_case(
+            session, {"AccountId": cairo.Id, "Product__c": "RIS", "Subject": "Demo"}
+        )
+    statements = []
+
+    @event.listens_for(session.connection(), "before_cursor_execute")
+    def count(conn, cursor, statement, parameters, context, many):
+        """Count actual database calls."""
+        statements.append(statement)
+
+    for size in (1, 1000):
+        result = run_query(
+            session,
+            "SELECT Id, Account.Id, Account.Zone__c, "
+            f"Account.ContractActive__c FROM Case LIMIT {size}",
+        )
+        assert result["totalSize"] == size
+        assert len(statements) == 1
+        statements.clear()

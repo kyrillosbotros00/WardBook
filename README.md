@@ -6,6 +6,8 @@ A customer can have several branches. Each profile describes one branch and list
 
 Tickets go to the support team for the product and the branch’s current zone. Closing a ticket requires a resolution.
 
+The query reader supports SOQL SELECT on Account, Asset and Case, with AND conditions, one ORDER BY and one LIMIT. Assets and tickets can include account fields such as `Account.Name`.
+
 Run the tests with `uv run pytest` and check style with `uv run ruff check`.
 
 ## Setup

@@ -168,7 +168,7 @@ def _validate(args: list[str]) -> None:
     match args:
         case ["new-token", app]:
             validate_app(app)
-        case ["demo"]:
+        case ["demo"] | ["serve"]:
             return
         case ["add-staff", username, "all"]:
             validate_staff(username, None, None)
@@ -176,7 +176,7 @@ def _validate(args: list[str]) -> None:
             validate_staff(username, product, zone)
         case _:
             raise ValueError(
-                "Use add-staff, new-token or demo with the arguments in the README."
+                "Use add-staff, new-token, demo or serve with the arguments in the README."
             )
 
 
@@ -186,6 +186,13 @@ def main() -> None:
     try:
         _validate(args)
         folder = Path(os.getenv("WARDBOOK_DATA") or "data")
+        if args == ["serve"]:
+            import uvicorn
+
+            from wardbook.web import create_app
+
+            uvicorn.run(create_app(folder), host="0.0.0.0", port=8001, access_log=False)
+            return
         sessions = open_database(folder / "wardbook.db")
         with sessions.begin() as session:
             if args[0] == "new-token":

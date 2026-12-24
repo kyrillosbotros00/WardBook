@@ -1,0 +1,376 @@
+"""Staff pages using real cookies, forms and SQLite files."""
+
+import re
+import secrets
+from datetime import UTC, datetime
+from html import unescape
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from wardbook.access import add_staff
+from wardbook.models import Account, Staff, open_database
+from wardbook.records import save_account
+from wardbook.setup import load_demo, next_year
+from wardbook.web import create_app
+
+
+def login(client, password):
+    """Start a real staff session."""
+    response = client.post("/sign-in", data={"username": "pacs2", "password": password})
+    assert response.url.path == "/customers"
+    return response.history[0]
+
+
+@pytest.fixture(scope="module")
+def school():
+    """Use next year's contract date even on leap day."""
+    return {
+        "Name": "École St. John's",
+        "Site": "Main",
+        "BillingCountry": "France",
+        "ContractEndDate__c": next_year(datetime.now(UTC).date()).isoformat(),
+    }
+
+
+@pytest.fixture(scope="module")
+def demo(tmp_path_factory, school):
+    """Share one sign-in for read-only checks."""
+    folder = tmp_path_factory.mktemp("demo")
+    password = secrets.token_urlsafe()
+    with open_database(folder / "wardbook.db").begin() as session:
+        load_demo(session, password)
+        for name in (school["Name"], "مستشفى النيل", "100%_Care"):
+            save_account(
+                session,
+                dict(school, Name=name, ContractEndDate__c=datetime.now(UTC).date()),
+            )
+    with TestClient(create_app(folder)) as client:
+        login(client, password)
+        yield client
+
+
+@pytest.fixture
+def staff(tmp_path):
+    """Isolate edits and session revocation."""
+    password = secrets.token_urlsafe()
+    with open_database(tmp_path / "wardbook.db").begin() as session:
+        add_staff(session, "pacs2", password, "PACS", "2")
+    with TestClient(create_app(tmp_path)) as client:
+        yield client, password
+
+
+@pytest.fixture
+def editor(staff):
+    """Sign in to the empty customer list."""
+    client, password = staff
+    login(client, password)
+    return client
+
+
+@pytest.fixture
+def profile(editor, school):
+    """Create a branch through the form."""
+    return editor.post("/customers/new", data=school)
+
+
+def revision(page):
+    """Submit the same revision a browser received."""
+    return re.search('name="revision" value="([^"]+)"', page.text)[1]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/",
+        "/customers",
+        "/customers/new",
+        "/customers/a",
+        "/customers/a/edit",
+        "/future",
+    ],
+)
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_sign_in_required(tmp_path, path, method):
+    """Even newly registered pages require sign-in."""
+    app = create_app(tmp_path)
+    app.add_api_route("/future", lambda: "private", methods=[method])
+    response = TestClient(app).request(method, path, follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/sign-in"
+
+
+def test_same_login_error(staff):
+    """An unknown username and wrong password get identical pages."""
+    client, _ = staff
+    wrong, unknown = [
+        client.post(
+            "/sign-in", data={"username": name, "password": secrets.token_urlsafe()}
+        )
+        for name in ("pacs2", "unknown")
+    ]
+    assert wrong.status_code == unknown.status_code == 401
+    assert wrong.text == unknown.text
+    assert "Check your username and password" in wrong.text
+
+
+def test_session_cookie_and_logout(staff):
+    """A copied cookie stops working after POST sign-out."""
+    client, password = staff
+    cookie = login(client, password).headers["set-cookie"].lower()
+    assert all(part in cookie for part in ("httponly", "samesite=lax", "max-age=43200"))
+    assert client.get("/sign-out").status_code == 405
+    replay = TestClient(client.app, cookies=client.cookies)
+    assert replay.get("/customers").status_code == 200
+    assert client.post("/sign-out").url.path == "/sign-in"
+    assert replay.get("/customers").url.path == "/sign-in"
+
+
+def test_restart(editor, tmp_path):
+    """A new app rejects the old browser session."""
+    other = TestClient(create_app(tmp_path), cookies=editor.cookies)
+    assert other.get("/customers").url.path == "/sign-in"
+
+
+def test_removed_staff(editor, tmp_path):
+    """A missing account clears the browser session."""
+    with open_database(tmp_path / "wardbook.db").begin() as session:
+        session.delete(session.get(Staff, "pacs2"))
+    assert editor.get("/customers").url.path == "/sign-in"
+    assert not editor.cookies
+
+
+def test_large_form(staff):
+    """Even valid credentials cannot sign in with an oversized form."""
+    client, password = staff
+    response = client.post(
+        "/sign-in",
+        data={"username": "pacs2", "password": password, "extra": "a" * 65536},
+    )
+    assert response.status_code == 413
+    assert "Shorten" in response.text
+    assert not client.cookies
+
+
+def test_create_active_profile(profile):
+    """Display the saved branch, calculated zone and active contract."""
+    assert profile.status_code == 200
+    assert "École St. John's" in unescape(profile.text)
+    assert "Main" in profile.text
+    assert "France (Zone 2)" in profile.text
+    assert "Active" in profile.text
+
+
+def test_old_quay_expired(demo):
+    """Read the expired demo contract on its profile."""
+    page = demo.get("/customers", params={"q": "Old Quay"})
+    path = re.search(
+        'href="(/customers/[^"]+)"[^>]*>\\s*<bdi[^>]*>Old Quay', page.text
+    )[1]
+    assert "Expired" in demo.get(path).text
+
+
+def test_duplicate_keeps_input(editor, profile, school):
+    """A duplicate preserves every typed field."""
+    data = dict(
+        school, Name=" ÉCOLE  St. John's ", Site=" main ", BillingCountry="Egypt"
+    )
+    result = editor.post("/customers/new", data=data)
+    assert result.status_code == 409
+    assert "This customer already has a branch with that name." in result.text
+    for value in data.values():
+        assert f'value="{value}"' in unescape(result.text)
+    assert 'value="Egypt" selected' in result.text
+
+
+def test_invalid_date(editor, school):
+    """An impossible date stays visible and creates nothing."""
+    result = editor.post(
+        "/customers/new", data=dict(school, ContractEndDate__c="2027-02-29")
+    )
+    assert result.status_code == 422
+    assert "valid contract end date" in result.text
+    assert "2027-02-29" in result.text
+    assert "École" not in editor.get("/customers").text
+
+
+def test_stale_customer_edit(editor, profile, school):
+    """A second submission cannot replace a newer correction."""
+    path = profile.url.path + "/edit"
+    form = dict(school, revision=revision(editor.get(path)))
+    assert "Paris" in editor.post(path, data=dict(form, Site="Paris")).text
+    stale = editor.post(path, data=dict(form, Name="Correction"))
+    assert stale.status_code == 409
+    assert "changed" in stale.text and "Correction" in stale.text
+    saved = editor.get(profile.url).text
+    assert "Paris" in saved and "Correction" not in saved
+
+
+def test_deleted_customer(editor, profile, school, tmp_path):
+    """A deleted profile cannot be recreated by a late form."""
+    with open_database(tmp_path / "wardbook.db").begin() as session:
+        session.delete(session.scalar(select(Account)))
+    result = editor.post(
+        profile.url.path + "/edit", data=dict(school, revision=revision(profile))
+    )
+    assert result.status_code == 404 and "Not found" in result.text
+
+
+def product(client, page, action="add", **fields):
+    """Send one product action from the displayed profile."""
+    return client.post(
+        page.url.path, data=dict(action=action, revision=revision(page), **fields)
+    )
+
+
+def test_product_lifecycle(editor, profile):
+    """Show each installation, a correction and removal."""
+    pacs = product(editor, profile, Product__c="PACS", Version__c="5.0.3.1123")
+    assert "5.0.3.1123" in pacs.text
+    both = product(editor, pacs, Product__c="RIS", Version__c="")
+    assert ">unknown<" in both.text
+    updated = product(editor, both, "change", Product__c="PACS", Version__c="6.0")
+    assert "6.0" in updated.text and "5.0.3.1123" not in updated.text
+    removed = product(editor, updated, "remove", Product__c="RIS")
+    assert "unknown" not in removed.text and "6.0" in removed.text
+
+
+def test_available_products(editor, profile):
+    """Offer only missing products."""
+    page = product(editor, profile, Product__c="PACS")
+    assert re.findall('<option value="([^"]+)"', page.text) == ["RIS", "ERP"]
+
+
+def test_stale_product(editor, profile):
+    """A removed installation cannot be edited from an old page."""
+    page = product(editor, profile, Product__c="RIS")
+    product(editor, page, "remove", Product__c="RIS")
+    result = product(editor, page, "change", Product__c="RIS", Version__c="4.0")
+    assert result.status_code == 409 and "changed" in result.text
+    assert "4.0" in result.text
+    assert "4.0" not in editor.get(profile.url).text
+
+
+def test_escaped_form_values(editor, school):
+    """Markup remains text in names and rejected version attributes."""
+    value = '"><script>alert(1)</script>'
+    page = editor.post("/customers/new", data=dict(school, Name=value))
+    for response in (
+        page,
+        editor.get(page.url.path + "/edit"),
+        editor.get("/customers"),
+    ):
+        assert "<script>" not in response.text and value in unescape(response.text)
+    result = product(editor, page, Product__c="RIS", Version__c=value)
+    assert result.status_code == 422 and "A version looks like" in result.text
+    assert "<script>" not in result.text and value in unescape(result.text)
+    assert 'value="RIS" selected' in result.text
+
+
+@pytest.mark.parametrize(
+    ("term", "expected", "count"),
+    [
+        ("nile", "Nile Crest Hospital", 2),
+        ("CAIRO", "Cairo", 1),
+        ("egypt", "Cairo", 1),
+        ("john's", "École St. John's", 1),
+        ("ÉCOLE", "École St. John's", 1),
+        ("مستشفى", "مستشفى النيل", 1),
+        ("%", "100%_Care", 1),
+        ("_", "100%_Care", 1),
+    ],
+)
+def test_literal_search(demo, term, expected, count):
+    """Match only branches containing the literal case-folded search."""
+    page = demo.get("/customers", params={"q": term})
+    rows = re.findall(
+        r'href="/customers/(?!new")[^"]+">(.*?)</a>', page.text, re.DOTALL
+    )
+    assert len(rows) == count
+    assert all(expected in unescape(row) for row in rows)
+
+
+def test_database_unavailable(editor, tmp_path):
+    """A storage failure gives a retry message without database details."""
+    with open_database(tmp_path / "wardbook.db").begin() as session:
+        session.connection().exec_driver_sql('DROP TABLE "Account"')
+    response = editor.get("/customers")
+    assert response.status_code == 503
+    assert "Try again" in response.text and "sqlite" not in response.text.lower()
+
+
+def test_server_expiry(editor):
+    """An expired server session cannot be revived with a live cookie."""
+    sessions = editor.app.state.logins
+    key, (username, _) = next(iter(sessions.items()))
+    sessions[key] = (username, 0)
+    assert editor.get("/customers").url.path == "/sign-in"
+    assert not editor.cookies
+
+
+def test_chunked_form_limit(staff):
+    """Enforce the same bound without a declared body length."""
+    client, _ = staff
+    response = client.post(
+        "/sign-in",
+        content=iter([b"username=", b"a" * 65536]),
+        headers={"content-type": "application/x-www-form-urlencoded"},
+    )
+    assert response.status_code == 413
+    assert "Shorten" in response.text
+
+
+def test_stale_add_keeps_version(editor, profile):
+    """A competing installation must not redirect an edit to another product."""
+    product(editor, profile, Product__c="PACS", Version__c="5.0")
+    late = product(editor, profile, Product__c="PACS", Version__c="4.9")
+    assert late.status_code == 409
+    assert "4.9" in late.text and "5.0" in late.text
+    assert 'value="4.9"' not in late.text
+
+
+def test_failed_edit_keeps_profile(editor, profile, school):
+    """A conflicting rename does not save the country or date either."""
+    editor.post("/customers/new", data=dict(school, Site="Paris"))
+    path = profile.url.path + "/edit"
+    form = dict(
+        school,
+        Site="Paris",
+        BillingCountry="Egypt",
+        ContractEndDate__c="2001-01-01",
+        revision=revision(profile),
+    )
+    result = editor.post(path, data=form)
+    assert result.status_code == 409
+    assert (
+        'value="Egypt" selected' in result.text and 'value="2001-01-01"' in result.text
+    )
+    saved = editor.get(profile.url).text
+    assert "France (Zone 2)" in saved and "Active" in saved and "Main" in saved
+
+
+def test_current_team(demo):
+    """The next page can read its signed-in staff member's filters."""
+    staff = demo.get("/customers").context["request"].state.staff
+    assert (staff.username, staff.product, staff.zone) == ("pacs2", "PACS", "Zone 2")
+
+
+def test_simultaneous_edits(editor, profile, school):
+    """Only one of two conflicting writes from the same revision commits."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    gate = Barrier(2)
+    path = profile.url.path + "/edit"
+
+    def update(site):
+        """Submit both requests with the same displayed revision."""
+        data = dict(school, Site=site, revision=revision(profile))
+        gate.wait()
+        return editor.post(path, data=data, follow_redirects=False).status_code
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(update, ["Paris", "Lyon"]))
+    assert sorted(results) == [303, 409]
+    assert ["Paris", "Lyon"][results.index(303)] in editor.get(profile.url).text

@@ -17,3 +17,5 @@ Set `WARDBOOK_DATA` to a folder only you can use (default `data`). Keep real dat
 - `uv run wardbook add-staff sam RIS 3` creates a login for one team. Replace `RIS 3` with `all` for all teams.
 - `uv run wardbook new-token agents` replaces the app’s token and prints it once. Use `live-chat` for the other app.
 - `uv run wardbook demo` loads seven branches and three tickets into a database without customers or staff. The ten demo accounts share one password and are not for real use.
+
+Start with `uv run wardbook serve` and open http://localhost:8001. The server listens on all interfaces, so use a private network.

@@ -115,6 +115,29 @@ def test_demo_staff(demo):
         assert check_password(session, "manager", password).product is None
 
 
+def test_shared_demo_password(demo):
+    """Every demo login accepts the password entered at setup."""
+    sessions, password, _ = demo
+    with sessions() as session:
+        for username in session.scalars(select(Staff.username)):
+            assert check_password(session, username, password).username == username
+
+
+def test_demo_password_absent_from_file(demo):
+    """Check the demo database for the shared password."""
+    _, password, database = demo
+    found = password.encode() in database.read_bytes()
+    assert not found
+
+
+def test_dubai_chat_is_in_english(demo):
+    """Check the conversation itself independently of the language tag."""
+    sessions, _, _ = demo
+    with sessions() as session:
+        chat = session.scalar(select(Case.Transcript__c).where(Case.Product__c == "RIS"))
+        assert "yesterday" in chat.lower()
+
+
 def test_demo_tickets(demo):
     """Check ticket order, branches, status, team and chat content."""
     sessions, _, _ = demo
@@ -178,6 +201,17 @@ def test_repeat_demo_changes_nothing(demo):
         error="WardBook already has customers",
     )
     assert database.read_bytes() == before
+
+
+def test_one_existing_customer_blocks_demo(cairo, session):
+    """A single customer without staff or tickets blocks the load."""
+    session.commit()
+    with pytest.raises(ValueError, match="^WardBook already has customers$"):
+        load_demo(session, secrets.token_urlsafe())
+    session.commit()
+    assert session.scalars(select(Account)).all() == [cairo]
+    for model in (Asset, Case, Staff):
+        assert session.scalar(select(model)) is None
 
 
 @pytest.mark.parametrize("username", ["manager", "erp3"])
@@ -274,6 +308,15 @@ def test_token_command(tmp_path):
     with open_database(tmp_path / "wardbook.db")() as session:
         assert check_token(session, token) == "live-chat"
         assert check_token(session, secrets.token_urlsafe()) is None
+
+
+def test_token_command_replaces_previous_token(tmp_path):
+    """A second invocation persists only the replacement for the app."""
+    old = command(tmp_path, "new-token", "agents")
+    new = command(tmp_path, "new-token", "agents")
+    with open_database(tmp_path / "wardbook.db")() as session:
+        assert check_token(session, old) is None
+        assert check_token(session, new) == "agents"
 
 
 def test_token_rotation(sessions):

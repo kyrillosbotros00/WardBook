@@ -566,3 +566,27 @@ def test_returned_time_between_adjacent_milliseconds(session, cairo, op, expecte
         "ORDER BY CreatedDate",
     )["records"]
     assert [r["Id"] for r in rows] == [tickets[i].Id for i in expected]
+
+
+def test_retry_preserves_original_ticket(session, cairo):
+    """Keep the original report when a retry changes the ticket content."""
+    values = {
+        "AccountId": cairo.Id,
+        "Product__c": "RIS",
+        "Subject": "Original",
+        "EscalationKey__c": " École ",
+    }
+    original = create_case(session, values)
+    session.commit()
+    retry = dict(values, Subject="Changed", EscalationKey__c=" éCOLE ")
+    with pytest.raises(RecordError) as error:
+        create_case(session, retry)
+    assert error.value.code == "DUPLICATE_VALUE"
+    session.commit()
+    (row,) = run_query(
+        session,
+        "SELECT Id, Subject, EscalationKey__c FROM Case WHERE EscalationKey__c=' éCOLE '",
+    )["records"]
+    assert row["Id"] == original.Id
+    assert row["Subject"] == "Original"
+    assert row["EscalationKey__c"] == " École "

@@ -214,9 +214,10 @@ def test_concurrent_initialization(tmp_path):
             assert len(session.scalars(select(Country)).all()) == 249
 
 
-def test_simultaneous_commands(tmp_path):
+@pytest.mark.parametrize("location", ["shared", "first/second/shared"])
+def test_simultaneous_commands(tmp_path, location):
     """Both apps can initialize the same empty location."""
-    folder = tmp_path / "shared"
+    folder = tmp_path / location
     with ThreadPoolExecutor(2) as pool:
         calls = [
             pool.submit(run_cli, folder, "new-token", app)
@@ -286,6 +287,33 @@ def test_storage_link(tmp_path, suffix):
     assert result.returncode != 0
     assert result.stderr == b"Choose a private folder without database file links.\n"
     assert not result.stdout
+    if suffix:
+        assert not (tmp_path / "wardbook.db").exists()
+
+
+def test_dangling_database_link(tmp_path):
+    """Reject a link even if its destination does not yet exist."""
+    target = tmp_path / "missing"
+    link = tmp_path / "wardbook.db"
+    link.symlink_to(target)
+    result = run_cli(tmp_path, "new-token", "agents")
+    assert result.returncode != 0
+    assert result.stderr == b"Choose a private folder without database file links.\n"
+    assert link.is_symlink()
+    assert not target.exists()
+
+
+def test_link_to_world_writable_folder(tmp_path):
+    """Check the target folder's permissions before creating the database."""
+    target = tmp_path / "public"
+    target.mkdir()
+    target.chmod(0o777)
+    link = tmp_path / "data"
+    link.symlink_to(target, target_is_directory=True)
+    result = run_cli(link, "new-token", "agents")
+    assert result.returncode != 0
+    assert result.stderr == b"Choose a private folder for WardBook data.\n"
+    assert not list(target.iterdir())
 
 
 def test_private_parent_folders(tmp_path):
@@ -309,6 +337,16 @@ def test_pipe_preserves_separator(tmp_path, suffix):
         assert check_password(session, "sam", password) is not None
 
 
+def test_pipe_crlf_ends_password(tmp_path):
+    """Strip the CRLF terminator while preserving trailing password whitespace."""
+    password = secrets.token_urlsafe() + " "
+    data = password.encode() + b"\r\n"
+    result = run_cli(tmp_path, "add-staff", "sam", "all", data=data)
+    assert result.returncode == 0
+    with open_database(tmp_path / "wardbook.db")() as session:
+        assert check_password(session, "sam", password) is not None
+
+
 def test_pipe_rejects_lone_cr(tmp_path):
     """A lone carriage return must not disappear from a password."""
     data = secrets.token_urlsafe().encode() + b"\r"
@@ -317,10 +355,13 @@ def test_pipe_rejects_lone_cr(tmp_path):
     assert result.stderr == b"Enter the password as one line of valid text.\n"
 
 
-@pytest.mark.parametrize("username", ["sam", "unknown"])
-def test_invalid_password_verifies_once(session, username):
+@pytest.mark.parametrize("username", ["sam", "unknown", "\udcff"])
+def test_invalid_credentials_verify_once(session, username):
     """Count real Argon2 calls without recording credentials or measuring time."""
-    add_staff(session, "sam", secrets.token_urlsafe())
+    password = secrets.token_urlsafe()
+    add_staff(session, "sam", password)
+    if username != "\udcff":
+        password = "\ud800"
     calls = 0
 
     def count(frame, event, arg):
@@ -332,7 +373,7 @@ def test_invalid_password_verifies_once(session, username):
     previous = sys.getprofile()
     try:
         sys.setprofile(count)
-        assert check_password(session, username, "\ud800") is None
+        assert check_password(session, username, password) is None
     finally:
         sys.setprofile(previous)
     assert calls == 1

@@ -119,11 +119,11 @@ def test_three_attempts_save_once(session, ticket):
     assert list_cases(session) == [case]
 
 
-def simultaneous_calls(sessions, values):
+def simultaneous_calls(sessions, requests):
     """Start twelve independent transactions together."""
     ready = Barrier(12)
 
-    def send():
+    def send(values):
         """Return the saved number or the duplicate code."""
         with sessions.begin() as session:
             ready.wait(timeout=3)
@@ -134,22 +134,41 @@ def simultaneous_calls(sessions, values):
                 return error.code
 
     with ThreadPoolExecutor(max_workers=12) as pool:
-        calls = [pool.submit(send) for _ in range(12)]
+        calls = [pool.submit(send, values) for values in requests]
     return sorted(call.result() for call in calls)
 
 
 def test_twelve_retries_save_once(sessions, session, ticket):
     """Allow only one call to claim the key."""
     session.commit()
-    results = simultaneous_calls(sessions, dict(ticket, EscalationKey__c="same"))
+    results = simultaneous_calls(sessions, [dict(ticket, EscalationKey__c="same")] * 12)
     assert results == ["00001001"] + ["DUPLICATE_VALUE"] * 11
     assert len(list_cases(session)) == 1
+
+
+def test_concurrent_key_variants(sessions, session, ticket):
+    """Only one spelling can claim a Unicode key across connections."""
+    session.commit()
+    requests = [dict(ticket, EscalationKey__c=key) for key in ("Straße", "STRASSE")]
+    results = simultaneous_calls(sessions, requests * 6)
+    assert results == ["00001001"] + ["DUPLICATE_VALUE"] * 11
+    assert len(list_cases(session)) == 1
+
+
+def test_database_rejects_key_variant(session, ticket):
+    """Enforce Unicode uniqueness even for a direct insert."""
+    create_case(session, dict(ticket, EscalationKey__c="École"))
+    with (
+        pytest.raises(IntegrityError, match="EscalationKey__c"),
+        session.begin_nested(),
+    ):
+        session.add(Case(**ticket, CaseNumber="00001002", EscalationKey__c="éCOLE"))
 
 
 def test_twelve_distinct_numbers(sessions, session, ticket):
     """Serialize number assignment even without keys."""
     session.commit()
-    assert simultaneous_calls(sessions, ticket) == [
+    assert simultaneous_calls(sessions, [ticket] * 12) == [
         f"{n:08d}" for n in range(1001, 1013)
     ]
     assert len(list_cases(session)) == 12
@@ -168,7 +187,13 @@ def test_database_enforces_unique_fields(session, ticket, field):
 
 
 @pytest.mark.parametrize(
-    "extra", [{}, {"EscalationKey__c": None}, {"EscalationKey__c": "  "}]
+    "extra",
+    [
+        {},
+        {"EscalationKey__c": ""},
+        {"EscalationKey__c": None},
+        {"EscalationKey__c": "  "},
+    ],
 )
 def test_without_key_saves_both(session, ticket, extra):
     """Treat absent and empty keys as unkeyed tickets."""

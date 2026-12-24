@@ -7,7 +7,15 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from stat import S_IWOTH
 
-from sqlalchemy import URL, ForeignKey, UniqueConstraint, create_engine, event, select
+from sqlalchemy import (
+    URL,
+    ForeignKey,
+    String,
+    UniqueConstraint,
+    create_engine,
+    event,
+    select,
+)
 from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
@@ -162,7 +170,9 @@ class Case(Base):
     Type: Mapped[str | None]
     OriginalType__c: Mapped[str | None]
     EscalationReason__c: Mapped[str | None]
-    EscalationKey__c: Mapped[str | None] = mapped_column(unique=True)
+    EscalationKey__c: Mapped[str | None] = mapped_column(
+        String(collation="UNICODE_NOCASE"), unique=True
+    )
     Language__c: Mapped[str | None]
     Resolution__c: Mapped[str | None]
 

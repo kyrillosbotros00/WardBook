@@ -1,0 +1,255 @@
+"""Customer profile rules against a fresh SQLite file per test."""
+
+import re
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from threading import Barrier
+
+import pytest
+from sqlalchemy import inspect, select
+from sqlalchemy.exc import IntegrityError
+
+from wardbook.models import Account, Asset, open_database
+from wardbook.records import (
+    RecordError,
+    add_asset,
+    change_version,
+    remove_asset,
+    save_account,
+)
+
+
+@pytest.fixture
+def session(tmp_path):
+    """Give each test its own database."""
+    sessions = open_database(tmp_path / "profiles.db")
+    with sessions() as session:
+        yield session
+
+
+@pytest.fixture
+def fields():
+    """Start with a complete Cairo profile."""
+    return {
+        "Name": "Nile Crest Hospital",
+        "Site": "Cairo",
+        "BillingCountry": "Egypt",
+        "ContractEndDate__c": datetime.now(UTC).date(),
+    }
+
+
+@pytest.fixture
+def cairo(session, fields):
+    """Save the Cairo branch."""
+    return save_account(session, fields)
+
+
+def test_cairo_zone(cairo):
+    """Egypt belongs to Zone 2."""
+    assert cairo.Zone__c == "Zone 2"
+
+
+@pytest.mark.parametrize(("days", "active"), [(-1, False), (0, True), (1, True)])
+def test_contract_includes_last_utc_day(session, fields, days, active):
+    """A contract expires the day after its end date."""
+    fields["ContractEndDate__c"] += timedelta(days=days)
+    assert save_account(session, fields).ContractActive__c is active
+
+
+@pytest.mark.parametrize(
+    "field", ["Name", "Site", "BillingCountry", "ContractEndDate__c"]
+)
+@pytest.mark.parametrize("missing", [None, "   "])
+def test_required_profile_field(session, fields, field, missing):
+    """Name the omitted or blank field."""
+    if missing is None:
+        del fields[field]
+    else:
+        fields[field] = missing
+    with pytest.raises(RecordError) as error:
+        save_account(session, fields)
+    assert error.value.code == "REQUIRED_FIELD_MISSING"
+    assert error.value.fields == [field]
+    assert error.value.message
+
+
+def test_unknown_country(session, fields):
+    """Only countries in the list can be saved."""
+    with pytest.raises(RecordError) as error:
+        save_account(session, dict(fields, BillingCountry="Atlantis"))
+    assert error.value.code == "INVALID_FIELD"
+    assert error.value.fields == ["BillingCountry"]
+
+
+def test_duplicate_ignores_spaces_and_case(session, cairo, fields):
+    """Reject a second spelling of the same branch."""
+    with pytest.raises(RecordError) as error:
+        save_account(session, dict(fields, Name="nile  crest HOSPITAL ", Site=" cairo"))
+    assert error.value.code == "DUPLICATE_VALUE"
+    assert error.value.fields == ["Name", "Site"]
+    assert session.scalars(select(Account)).all() == [cairo]
+
+
+def test_duplicate_accented_name(session, fields):
+    """Keep accents and apostrophes while comparing without case."""
+    fields["Name"] = "École St. John's"
+    assert save_account(session, fields).Name == fields["Name"]
+    with pytest.raises(RecordError) as error:
+        save_account(session, dict(fields, Name="ÉCOLE ST. JOHN'S"))
+    assert error.value.code == "DUPLICATE_VALUE"
+
+
+def test_another_branch(session, cairo, fields):
+    """The same customer can have the same product in Dubai."""
+    dubai = save_account(
+        session, dict(fields, Site="Dubai", BillingCountry="United Arab Emirates")
+    )
+    assert dubai.Id != cairo.Id
+    add_asset(session, cairo, "PACS", "5.0")
+    assert add_asset(session, dubai, "PACS", "4.2").AccountId == dubai.Id
+
+
+def test_duplicate_product(session, cairo):
+    """A refused second product leaves the original version intact."""
+    original = add_asset(session, cairo, "PACS", "5.0")
+    assert cairo.assets == [original]
+    with pytest.raises(RecordError) as error:
+        add_asset(session, cairo, "PACS", "4.2")
+    assert error.value.code == "DUPLICATE_VALUE"
+    assert error.value.fields == ["Product__c"]
+    assert cairo.assets == [original]
+    assert session.scalars(select(Asset)).all() == [original]
+    assert original.Version__c == "5.0"
+
+
+def test_unknown_product(session, cairo):
+    """Reject products outside the supported list."""
+    with pytest.raises(RecordError) as error:
+        add_asset(session, cairo, "LIS", "5.0")
+    assert error.value.code == "INVALID_FIELD"
+    assert error.value.fields == ["Product__c"]
+    assert cairo.assets == []
+
+
+@pytest.mark.parametrize("version", ["5.0", " 5.0.3 ", "5.0.3.1123", "", "  ", None])
+def test_saved_version(session, cairo, version):
+    """Trim spaces and store unknown versions as null."""
+    asset = add_asset(session, cairo, "RIS", version)
+    session.expire_all()
+    assert asset.Version__c == ((version or "").strip() or None)
+
+
+@pytest.mark.parametrize("version", ["5", "v5.0", "5.0.", "5.0.3.1.2", "٥.٠"])
+def test_invalid_version(session, cairo, version):
+    """Explain the version format without adding an asset."""
+    with pytest.raises(RecordError) as error:
+        add_asset(session, cairo, "PACS", version)
+    assert error.value.code == "INVALID_FIELD"
+    assert error.value.fields == ["Version__c"]
+    assert error.value.message == "A version looks like 5.0 or 5.0.3.1123"
+    assert cairo.assets == []
+
+
+def test_profile_edit_recomputes_fields(session, cairo, fields):
+    """Correct the profile without replacing it or storing derived values."""
+    columns = {c["name"] for c in inspect(session.connection()).get_columns("Account")}
+    assert columns.isdisjoint({"Zone__c", "ContractActive__c"})
+    assert cairo.Zone__c == "Zone 2" and cairo.ContractActive__c
+    fields.update(
+        Name="  مستشفى   النيل ", Site=" دبي ", BillingCountry="United Arab Emirates"
+    )
+    fields["ContractEndDate__c"] -= timedelta(days=1)
+    assert save_account(session, fields, cairo) is cairo
+    assert cairo.Zone__c == "Zone 3" and not cairo.ContractActive__c
+    session.expire_all()
+    assert (cairo.Name, cairo.Site) == ("مستشفى النيل", "دبي")
+
+
+@pytest.mark.parametrize("country", ["Atlantis", "Egypt"])
+def test_refused_edit_preserves_profile(session, cairo, fields, country):
+    """Recover from validation and database failures within the same transaction."""
+    dubai = save_account(
+        session, dict(fields, Site="Dubai", BillingCountry="United Arab Emirates")
+    )
+    with pytest.raises(RecordError) as error:
+        save_account(session, dict(fields, BillingCountry=country), dubai)
+    assert error.value.code == (
+        "INVALID_FIELD" if country == "Atlantis" else "DUPLICATE_VALUE"
+    )
+    assert (dubai.Site, dubai.BillingCountry) == ("Dubai", "United Arab Emirates")
+    add_asset(session, dubai, "ERP", "")
+    session.commit()
+    assert session.get(Account, cairo.Id) is cairo
+    assert (dubai.Site, dubai.BillingCountry) == ("Dubai", "United Arab Emirates")
+
+
+def test_refused_version_change(session, cairo):
+    """Keep the old version and allow the next correction."""
+    asset = add_asset(session, cairo, "ERP", "5.0")
+    with pytest.raises(RecordError) as error:
+        change_version(session, asset, "v5.0")
+    assert error.value.code == "INVALID_FIELD"
+    assert asset.Version__c == "5.0"
+    session.expire_all()
+    assert asset.Version__c == "5.0"
+    assert change_version(session, asset, " 5.1 ") is asset
+    session.expire_all()
+    assert asset.Version__c == "5.1"
+
+
+def test_remove_asset(session, cairo):
+    """Remove one product from both the collection and the database."""
+    asset = add_asset(session, cairo, "PACS", "")
+    other = add_asset(session, cairo, "RIS", "")
+    remove_asset(session, asset)
+    assert cairo.assets == [other]
+    assert session.get(Asset, asset.Id) is None
+
+
+@pytest.mark.parametrize("model", [Account, Asset])
+def test_database_rejects_duplicate(session, cairo, model):
+    """Bypass the save functions to prove SQLite enforces uniqueness."""
+    row = cairo if model is Account else add_asset(session, cairo, "PACS", "")
+    assert re.fullmatch("[a-zA-Z0-9]{18}", row.Id)
+    assert row.CreatedDate.date() == datetime.now(UTC).date()
+    values = {c.key: getattr(row, c.key) for c in inspect(model).column_attrs}
+    values.pop("Id")
+    with (
+        pytest.raises(IntegrityError, match="UNIQUE constraint failed"),
+        session.begin_nested(),
+    ):
+        session.add(model(**values))
+
+
+def test_caller_can_roll_back(session, cairo):
+    """Saving a profile leaves the final commit to the caller."""
+    session.rollback()
+    assert session.scalar(select(Account)) is None
+
+
+@pytest.mark.parametrize("model", [Account, Asset])
+def test_simultaneous_saves(tmp_path, fields, model):
+    """Two writers get one saved row and one usable session after refusal."""
+    sessions = open_database(tmp_path / "race.db")
+    if model is Asset:
+        with sessions.begin() as session:
+            save_account(session, fields)
+    ready = Barrier(2)
+
+    def save():
+        with sessions.begin() as session:
+            account = session.scalar(select(Account))
+            ready.wait(timeout=3)
+            try:
+                if model is Account:
+                    save_account(session, fields)
+                else:
+                    add_asset(session, account, "PACS", "")
+            except RecordError as error:
+                assert session.scalar(select(model)) is not None
+                return error.code
+            return "saved"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [pool.submit(save) for _ in range(2)]
+    assert sorted(result.result() for result in results) == ["DUPLICATE_VALUE", "saved"]

@@ -34,7 +34,7 @@ class Country(Base):
 
 def open_database(database: Path, country_file: Path = COUNTRIES) -> sessionmaker:
     """Create missing tables, refresh country zones and return a session factory."""
-    engine = create_engine(f"sqlite:///{database}")
+    engine = create_engine(f"sqlite:///{database}", hide_parameters=True)
     Base.metadata.create_all(engine)
     sessions = sessionmaker(engine)
     with country_file.open(encoding="utf-8", newline="") as source:

@@ -158,6 +158,14 @@ def _check_text(field: str, value: str) -> None:
     """Check a ticket value before passing it to SQLite."""
     if not isinstance(value, str):
         raise RecordError("INVALID_FIELD", f"Enter text for {field}.", [field])
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise RecordError(
+            "INVALID_FIELD",
+            f"{field} contains a character that cannot be saved.",
+            [field],
+        ) from None
     if field in _CHOICES and value not in _CHOICES[field]:
         choices = ", ".join(_CHOICES[field])
         raise RecordError(

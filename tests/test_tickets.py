@@ -544,3 +544,66 @@ def test_reopen_with_null_resolution(session, ticket):
     update_case(session, case, "Open", None, None)
     session.refresh(case)
     assert (case.Status, case.Resolution__c) == ("Open", "Fixed")
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "AccountId",
+        "Product__c",
+        "Subject",
+        "SuppliedName",
+        "SuppliedEmail",
+        "ProductVersion__c",
+        "Description",
+        "Transcript__c",
+        "Type",
+        "OriginalType__c",
+        "EscalationReason__c",
+        "EscalationKey__c",
+        "Language__c",
+    ],
+)
+def test_unencodable_ticket_text_before_database(session, ticket, field):
+    """Reject a lone surrogate anywhere in a supplied field before the lookup."""
+    session.commit()
+    with pytest.raises(RecordError) as error:
+        create_case(session, ticket | {field: "a\ud800b"})
+    check_error(error.value, "INVALID_FIELD", field)
+    assert not session.in_transaction()
+
+
+def test_unencodable_resolution_before_database(session, ticket):
+    """Reject an invalid resolution before loading the ticket."""
+    case = create_case(session, ticket)
+    session.commit()
+    with pytest.raises(RecordError) as error:
+        update_case(session, case, "Closed", None, "a\udfffb")
+    check_error(error.value, "INVALID_FIELD", "Resolution__c")
+    assert not session.in_transaction()
+
+
+def test_unicode_ticket_and_resolution(session, ticket):
+    """Keep valid emoji, Arabic and accented text exactly as supplied."""
+    text = "  مرحبًا 👋\nCafé  "
+    case = create_case(session, dict(ticket, Description=text, Transcript__c=text))
+    update_case(session, case, "Closed", None, text)
+    session.refresh(case)
+    assert case.Description == case.Transcript__c == case.Resolution__c == text
+
+
+def test_failed_insert_hides_ticket_values(session, ticket):
+    """Force a duplicate number and check the database error for ticket data."""
+    case = create_case(session, ticket)
+    values = dict(
+        ticket,
+        CaseNumber=case.CaseNumber,
+        Description="Demo summary",
+        Transcript__c="Demo chat",
+        SuppliedEmail="demo@example.org",
+    )
+    with pytest.raises(IntegrityError, match="UNIQUE constraint failed") as error:
+        session.add(Case(**values))
+        session.flush()
+    message = str(error.value)
+    assert all(value not in message for value in values.values())

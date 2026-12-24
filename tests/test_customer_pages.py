@@ -374,3 +374,53 @@ def test_simultaneous_edits(editor, profile, school):
         results = list(pool.map(update, ["Paris", "Lyon"]))
     assert sorted(results) == [303, 409]
     assert ["Paris", "Lyon"][results.index(303)] in editor.get(profile.url).text
+
+
+def test_sign_in_form(tmp_path):
+    """Staff can enter both credentials on the public sign-in page."""
+    page = TestClient(create_app(tmp_path)).get("/sign-in")
+    assert page.status_code == 200
+    assert '<form method="post"' in page.text
+    assert 'name="username"' in page.text
+    assert 'name="password" type="password"' in page.text
+
+
+def test_arabic_search_direction(demo):
+    """The query, customer and branch each choose their own direction."""
+    page = demo.get("/customers", params={"q": "مستشفى"})
+    assert re.search(r'<input[^>]*name="q"[^>]*dir="auto"', page.text)
+    assert '<bdi dir="auto">مستشفى النيل</bdi>' in page.text
+    assert '<bdi dir="auto">Main</bdi>' in page.text
+
+
+def test_product_buttons(editor, profile):
+    """The visible buttons submit the actions used by the product tests."""
+    page = product(editor, profile, Product__c="PACS")
+    for action, label in (
+        ("change", "Save version"),
+        ("remove", "Remove"),
+        ("add", "Add product"),
+    ):
+        assert re.search(
+            rf'<button [^>]*name="action" value="{action}"[^>]*>{label}</button>',
+            page.text,
+        )
+
+
+def test_compact_date(editor, school):
+    """A real date still needs the separators shown on the form."""
+    compact = school["ContractEndDate__c"].replace("-", "")
+    data = dict(school, ContractEndDate__c=compact)
+    response = editor.post("/customers/new", data=data)
+    assert response.status_code == 422
+    assert "YYYY-MM-DD" in response.text and compact in response.text
+
+
+def test_elapsed_session(editor):
+    """A past nonzero deadline also expires a session."""
+    from time import monotonic
+
+    sessions = editor.app.state.logins
+    key, (username, _) = next(iter(sessions.items()))
+    sessions[key] = (username, monotonic() - 1)
+    assert editor.get("/customers").url.path == "/sign-in"

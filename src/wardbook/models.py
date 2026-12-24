@@ -6,7 +6,7 @@ import string
 from datetime import UTC, date, datetime
 from pathlib import Path
 
-from sqlalchemy import ForeignKey, UniqueConstraint, create_engine, select
+from sqlalchemy import URL, ForeignKey, UniqueConstraint, create_engine, select
 from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
@@ -32,14 +32,31 @@ class Country(Base):
     Zone: Mapped[str]
 
 
+def _private_storage(database: Path) -> None:
+    """Create private storage and tighten files from earlier installations."""
+    database.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not database.exists():
+        database.touch(mode=0o600)
+    database.chmod(0o600)
+    for suffix in ("-journal", "-wal", "-shm"):
+        try:
+            database.with_name(database.name + suffix).chmod(0o600)
+        except FileNotFoundError:
+            pass
+
+
 def open_database(database: Path, country_file: Path = COUNTRIES) -> sessionmaker:
     """Create missing tables, refresh country zones and return a session factory."""
-    engine = create_engine(f"sqlite:///{database}", hide_parameters=True)
-    Base.metadata.create_all(engine)
-    sessions = sessionmaker(engine)
+    _private_storage(database)
+    url = URL.create("sqlite", database=str(database))
+    engine = create_engine(url, hide_parameters=True)
     with country_file.open(encoding="utf-8", newline="") as source:
         zones = {row["Name"]: row["Zone"] for row in csv.DictReader(source)}
+    sessions = sessionmaker(engine)
     with sessions.begin() as session:
+        connection = session.connection()
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        Base.metadata.create_all(connection)
         for country in session.scalars(select(Country)):
             if country.Name in zones:
                 country.Zone = zones.pop(country.Name)

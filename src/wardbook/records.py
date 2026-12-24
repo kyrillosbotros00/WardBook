@@ -26,18 +26,23 @@ def _save(session: Session, message: str, fields: list[str]):
     """Reserve the SQLite writer before opening a rollback point for this save."""
     session.flush()  # Keep earlier edits in the caller's transaction.
     connection = session.connection()
-    started = not connection.connection.driver_connection.in_transaction
-    if started:
-        connection.exec_driver_sql("BEGIN IMMEDIATE")
+    database = connection.connection.driver_connection
+    started = not database.in_transaction
     try:
+        if started:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
         with session.begin_nested():
             yield
-    except IntegrityError as error:
+    except BaseException as error:
         if started:
-            connection.exec_driver_sql("ROLLBACK")
-        if error.orig.sqlite_errorcode != sqlite3.SQLITE_CONSTRAINT_UNIQUE:
-            raise
-        raise RecordError("DUPLICATE_VALUE", message, fields) from None
+            database.rollback()
+        if (
+            isinstance(error, IntegrityError)
+            and getattr(error.orig, "sqlite_errorcode", None)
+            == sqlite3.SQLITE_CONSTRAINT_UNIQUE
+        ):
+            raise RecordError("DUPLICATE_VALUE", message, fields) from None
+        raise
 
 
 def _check_profile(session: Session, fields: dict) -> None:
@@ -71,25 +76,27 @@ def save_account(
 ) -> Account:
     """Save a new or corrected branch without committing the caller's transaction."""
     _check_profile(session, fields)
-    name = " ".join(fields["Name"].split())
-    site = " ".join(fields["Site"].split())
+    values = {
+        "Name": " ".join(fields["Name"].split()),
+        "Site": " ".join(fields["Site"].split()),
+        "BillingCountry": fields["BillingCountry"],
+        "ContractEndDate__c": fields["ContractEndDate__c"],
+    }
     message = "This customer already has a branch with that name."
     with _save(session, message, ["Name", "Site"]):
         if account is None:
-            account = Account()
+            account = Account(**values)
             session.add(account)
         else:
-            old_name, old_site = account.Name, account.Site
-            session.refresh(account, ["Name", "Site", "_branch_key"])
-            if name == old_name:
-                name = account.Name
-            if site == old_site:
-                site = account.Site
-        account.Name = name
-        account.Site = site
-        account._branch_key = f"{name}\n{site}".casefold()
-        account.BillingCountry = fields["BillingCountry"]
-        account.ContractEndDate__c = fields["ContractEndDate__c"]
+            changes = {
+                key: value
+                for key, value in values.items()
+                if getattr(account, key) != value
+            }
+            session.refresh(account)
+            for key, value in changes.items():
+                setattr(account, key, value)
+        account._branch_key = f"{account.Name}\n{account.Site}".casefold()
     return account
 
 

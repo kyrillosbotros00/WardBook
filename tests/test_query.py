@@ -502,3 +502,35 @@ def test_invalid_returned_time(demo, value):
         run_query(demo, f"SELECT Id FROM Case WHERE CreatedDate >= {value}")
     assert error.value.code == "INVALID_FIELD"
     assert error.value.fields == ["CreatedDate"]
+
+
+@pytest.mark.parametrize(
+    ("op", "expected"),
+    [
+        ("=", [1]),
+        ("!=", [0, 2]),
+        ("<", [0]),
+        (">", [2]),
+        ("<=", [0, 1]),
+        (">=", [1, 2]),
+    ],
+)
+def test_returned_time_between_adjacent_milliseconds(session, cairo, op, expected):
+    """Keep the exact millisecond and operator when reusing a returned time."""
+    tickets = []
+    for index in range(3):
+        ticket = create_case(
+            session, {"AccountId": cairo.Id, "Product__c": "RIS", "Subject": "Demo"}
+        )
+        ticket.CreatedDate = datetime(2026, 12, 24, 9, 30, 0, 123000 + index * 1000)
+        tickets.append(ticket)
+    session.flush()
+    (row,) = run_query(
+        session, f"SELECT CreatedDate FROM Case WHERE Id='{tickets[1].Id}'"
+    )["records"]
+    rows = run_query(
+        session,
+        f"SELECT Id FROM Case WHERE CreatedDate {op} {row['CreatedDate']} "
+        "ORDER BY CreatedDate",
+    )["records"]
+    assert [r["Id"] for r in rows] == [tickets[i].Id for i in expected]

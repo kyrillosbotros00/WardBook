@@ -62,6 +62,7 @@ def _private_storage(database: Path) -> None:
 
 def open_database(database: Path, country_file: Path = COUNTRIES) -> sessionmaker:
     """Create missing tables, refresh country zones and return a session factory."""
+    database = database.parent.resolve() / database.name
     _private_storage(database)
     url = URL.create("sqlite", database=str(database))
     engine = create_engine(url, hide_parameters=True)

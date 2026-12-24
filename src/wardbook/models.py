@@ -92,3 +92,37 @@ class Account(Base):
     def ContractActive__c(self) -> bool:
         """Include the last UTC day of the contract."""
         return self.ContractEndDate__c >= datetime.now(UTC).date()
+
+
+class Case(Base):
+    """A support ticket linked to the branch that reported it."""
+
+    __tablename__ = "Case"
+
+    Id: Mapped[str] = mapped_column(primary_key=True, default=_new_id)
+    CreatedDate: Mapped[datetime] = mapped_column(
+        default=lambda: datetime.now(UTC).replace(tzinfo=None)
+    )
+    CaseNumber: Mapped[str] = mapped_column(unique=True)
+    Status: Mapped[str] = mapped_column(default="Open")
+    AccountId: Mapped[str] = mapped_column(ForeignKey("Account.Id"))
+    account: Mapped[Account] = relationship()
+    SuppliedName: Mapped[str | None]
+    SuppliedEmail: Mapped[str | None]
+    Product__c: Mapped[str]
+    ProductVersion__c: Mapped[str | None]
+    Subject: Mapped[str]
+    Description: Mapped[str | None]
+    Transcript__c: Mapped[str | None]
+    Type: Mapped[str | None]
+    OriginalType__c: Mapped[str | None]
+    EscalationReason__c: Mapped[str | None]
+    EscalationKey__c: Mapped[str | None] = mapped_column(unique=True)
+    Language__c: Mapped[str | None]
+    Resolution__c: Mapped[str | None]
+
+    @property
+    def team(self) -> str:
+        """Route the ticket using the branch's current country."""
+        zone = select(Country.Zone).join(Account).where(Account.Id == self.AccountId)
+        return f"{self.Product__c} · {object_session(self).scalar(zone)}"

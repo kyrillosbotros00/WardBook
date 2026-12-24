@@ -20,31 +20,6 @@ from wardbook.records import (
 )
 
 
-@pytest.fixture
-def session(tmp_path):
-    """Give each test its own database."""
-    sessions = open_database(tmp_path / "profiles.db")
-    with sessions() as session:
-        yield session
-
-
-@pytest.fixture
-def fields():
-    """Start with a complete Cairo profile."""
-    return {
-        "Name": "Nile Crest Hospital",
-        "Site": "Cairo",
-        "BillingCountry": "Egypt",
-        "ContractEndDate__c": datetime.now(UTC).date(),
-    }
-
-
-@pytest.fixture
-def cairo(session, fields):
-    """Save the Cairo branch."""
-    return save_account(session, fields)
-
-
 def test_cairo_zone(cairo):
     """Egypt belongs to Zone 2."""
     assert cairo.Zone__c == "Zone 2"

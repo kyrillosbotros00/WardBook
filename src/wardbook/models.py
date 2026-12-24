@@ -5,6 +5,7 @@ import secrets
 import string
 from datetime import UTC, date, datetime
 from pathlib import Path
+from stat import S_IWOTH
 
 from sqlalchemy import URL, ForeignKey, UniqueConstraint, create_engine, select
 from sqlalchemy.orm import (
@@ -32,15 +33,29 @@ class Country(Base):
     Zone: Mapped[str]
 
 
+def _create_folder(folder: Path) -> None:
+    """Apply owner-only permissions to each missing directory."""
+    if not folder.exists():
+        _create_folder(folder.parent)
+        folder.mkdir(mode=0o700, exist_ok=True)
+
+
 def _private_storage(database: Path) -> None:
     """Create private storage and tighten files from earlier installations."""
-    database.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    _create_folder(database.parent)
+    if database.parent.stat().st_mode & S_IWOTH:
+        raise ValueError("Choose a private folder for WardBook data.")
+    files = [
+        database.with_name(database.name + suffix)
+        for suffix in ("", "-journal", "-wal", "-shm")
+    ]
+    if any(path.is_symlink() for path in files):
+        raise ValueError("Choose a private folder without database file links.")
     if not database.exists():
         database.touch(mode=0o600)
-    database.chmod(0o600)
-    for suffix in ("-journal", "-wal", "-shm"):
+    for path in files:
         try:
-            database.with_name(database.name + suffix).chmod(0o600)
+            path.chmod(0o600, follow_symlinks=False)
         except FileNotFoundError:
             pass
 

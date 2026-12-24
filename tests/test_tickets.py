@@ -451,3 +451,96 @@ def test_null_optional_fields(session, ticket, kind):
     session.refresh(case)
     expected = dict(optional, OriginalType__c=kind)
     assert {field: getattr(case, field) for field in optional} == expected
+
+
+@pytest.mark.parametrize("field", ["AccountId", "Product__c", "Subject"])
+def test_empty_required_text(session, ticket, field):
+    """Treat an empty string as missing, even for a product choice."""
+    with pytest.raises(RecordError) as error:
+        create_case(session, ticket | {field: ""})
+    check_error(error.value, "REQUIRED_FIELD_MISSING", field)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("Id", "A" * 18),
+        ("CaseNumber", "00001005"),
+        ("CreatedDate", "2026-12-24T10:00:00Z"),
+        ("Status", "Closed"),
+        ("Resolution__c", "Fixed"),
+    ],
+)
+def test_read_only_with_supplied_value(session, ticket, field, value):
+    """Refuse populated system and staff fields on a new ticket."""
+    with pytest.raises(RecordError) as error:
+        create_case(session, ticket | {field: value})
+    check_error(error.value, "INSUFFICIENT_ACCESS_OR_READONLY", field)
+
+
+def test_unknown_column(session, ticket):
+    """Reject a field that is neither a column nor a model attribute."""
+    with pytest.raises(RecordError) as error:
+        create_case(session, dict(ticket, Unknown__c="value"))
+    check_error(error.value, "INVALID_FIELD", "Unknown__c")
+
+
+@pytest.mark.parametrize("account_id", [chr(0xD800), chr(0xDFFF)])
+def test_unencodable_account_id(session, ticket, account_id):
+    """Name the invalid account when JSON contains an unpaired surrogate."""
+    with pytest.raises(RecordError) as error:
+        create_case(session, dict(ticket, AccountId=account_id))
+    check_error(error.value, "INVALID_FIELD", "AccountId")
+
+
+def test_other_product_installed(session, cairo, ticket):
+    """A branch with RIS can still report a PACS problem."""
+    add_asset(session, cairo, "RIS", "5.0")
+    case = create_case(session, ticket)
+    session.commit()
+    assert list_cases(session, product="PACS") == [case]
+
+
+def test_close_refused_from_in_progress(session, ticket):
+    """A refused close must not reset a ticket to Open."""
+    case = create_case(session, ticket)
+    update_case(session, case, "In progress", None, None)
+    with pytest.raises(RecordError) as error:
+        update_case(session, case, "Closed", None, "")
+    check_error(error.value, "REQUIRED_FIELD_MISSING", "Resolution__c")
+    session.refresh(case)
+    assert case.Status == "In progress"
+
+
+def test_explicit_original_type_survives_edit(session, ticket):
+    """Preserve the classification supplied separately by the agent."""
+    case = create_case(session, dict(ticket, Type="Problem", OriginalType__c="Problem"))
+    update_case(session, case, "Open", "Question", None)
+    session.refresh(case)
+    assert case.OriginalType__c == "Problem"
+
+
+def test_newest_first_with_equal_timestamps(session, ticket):
+    """Use the higher number first when two tickets share a timestamp."""
+    first = create_case(session, ticket)
+    second = create_case(session, ticket)
+    second.CreatedDate = first.CreatedDate
+    session.commit()
+    assert list_cases(session) == [second, first]
+
+
+def test_distinct_keys_allow_identical_reports(session, ticket):
+    """Only a repeated escalation key identifies a retry."""
+    for value in ("first", "second"):
+        create_case(session, dict(ticket, EscalationKey__c=value))
+    session.commit()
+    assert {c.EscalationKey__c for c in list_cases(session)} == {"first", "second"}
+
+
+def test_reopen_with_null_resolution(session, ticket):
+    """Reopening with no resolution supplied retains the stored solution."""
+    case = create_case(session, ticket)
+    update_case(session, case, "Closed", None, "Fixed")
+    update_case(session, case, "Open", None, None)
+    session.refresh(case)
+    assert (case.Status, case.Resolution__c) == ("Open", "Fixed")

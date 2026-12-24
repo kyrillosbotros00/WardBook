@@ -214,8 +214,8 @@ def test_one_existing_customer_blocks_demo(cairo, session):
         assert session.scalar(select(model)) is None
 
 
-@pytest.mark.parametrize("username", ["manager", "erp3"])
-def test_demo_username_collision(session, username):
+@pytest.mark.parametrize("username", ["manager", "erp3", "other"])
+def test_existing_staff_blocks_demo(session, username):
     """Catching a failed load and committing must preserve only the original user."""
     session.add(
         Staff(
@@ -225,7 +225,7 @@ def test_demo_username_collision(session, username):
     )
     session.commit()
     original = session.get(Staff, username).password_hash
-    with pytest.raises(ValueError, match="username"):
+    with pytest.raises(ValueError, match="^WardBook already has staff accounts$"):
         load_demo(session, secrets.token_urlsafe())
     session.commit()
     assert session.scalars(select(Staff.username)).all() == [username]

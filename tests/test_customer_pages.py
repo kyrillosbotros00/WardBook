@@ -424,3 +424,180 @@ def test_elapsed_session(editor):
     key, (username, _) = next(iter(sessions.items()))
     sessions[key] = (username, monotonic() - 1)
     assert editor.get("/customers").url.path == "/sign-in"
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"Origin": "null"},
+        {"Origin": "http://testserver:8001"},
+        {"Origin": "https://testserver"},
+        {"Origin": "http://elsewhere.example"},
+        {"Sec-Fetch-Site": "same-site"},
+        {"Sec-Fetch-Site": "cross-site", "Origin": "http://testserver"},
+        {"Sec-Fetch-Site": "same-origin", "Origin": "null"},
+        {"Origin": "https://testserver", "X-Forwarded-Proto": "https"},
+    ],
+)
+def test_foreign_forms(editor, school, headers):
+    """Block browser writes before any staff or sign-in route."""
+    for path in ("/customers/new", "/sign-in", "/sign-out"):
+        response = editor.post(
+            path, data=school, headers=headers, follow_redirects=False
+        )
+        assert response.status_code == 403
+    assert "École" not in editor.get("/customers").text
+    assert editor.get("/customers").url.path == "/customers"
+
+
+@pytest.mark.parametrize("method", ["POST", "PATCH", "DELETE", "PUT"])
+def test_future_write(editor, method):
+    """Apply origin checks to new routes too."""
+    editor.app.add_api_route("/future", lambda: "saved", methods=[method])
+    assert (
+        editor.request(method, "/future", headers={"Origin": "null"}).status_code == 403
+    )
+
+
+def test_https_origin(staff):
+    """Use the effective HTTPS scheme supplied by the trusted server."""
+    client, password = staff
+    with TestClient(
+        client.app,
+        base_url="https://example.org:8001",
+        headers={"Origin": "https://example.org:8001", "Sec-Fetch-Site": "same-origin"},
+    ) as secure:
+        assert "secure" in login(secure, password).headers["set-cookie"].lower()
+        assert (
+            secure.post(
+                "/sign-out", headers={"Origin": "http://example.org:8001"}
+            ).status_code
+            == 403
+        )
+
+
+def test_refused_product_choice(editor, profile):
+    """A rejected product must require an explicit new selection."""
+    result = product(editor, profile, Product__c="Other", Version__c="5.0")
+    assert result.status_code == 422
+    assert 'value="5.0"' in result.text
+    assert '<option value="" selected' in result.text
+    assert '<select name="Product__c" required' in result.text
+
+
+@pytest.mark.parametrize("chunked", [False, True])
+def test_oversized_logout(editor, chunked):
+    """Reject an oversized request before revoking the session."""
+    body = b"x" * 65537
+    response = editor.post("/sign-out", content=iter([body]) if chunked else body)
+    assert response.status_code == 413
+    assert editor.get("/customers").url.path == "/customers"
+
+
+@pytest.mark.parametrize(
+    ("path", "method", "status"),
+    [("/missing", "GET", 404), ("/sign-out", "GET", 405), ("/sign-in", "POST", 415)],
+)
+def test_html_errors(editor, path, method, status):
+    """Keep the staff shell and HTTP semantics on standard errors."""
+    response = editor.request(method, path)
+    assert response.status_code == status
+    assert "<h1>" in response.text
+    if path != "/sign-in":
+        assert "Sign out" in response.text
+    if status == 405:
+        assert "POST" in response.headers["allow"]
+
+
+def test_replaced_login(staff):
+    """Signing in again revokes the previous cookie."""
+    client, password = staff
+    login(client, password)
+    old = TestClient(client.app, cookies=client.cookies)
+    login(client, password)
+    assert old.get("/customers").url.path == "/sign-in"
+    assert client.get("/customers").url.path == "/customers"
+
+
+def test_browser_headers(editor):
+    """Protect redirects, CSS, rendered pages and errors."""
+    for path in ("/", "/static/style.css", "/customers", "/missing"):
+        headers = editor.get(path, follow_redirects=False).headers
+        assert headers["x-frame-options"] == "DENY"
+        assert headers["x-content-type-options"] == "nosniff"
+        for rule in (
+            "default-src 'none'",
+            "style-src 'self'",
+            "form-action 'self'",
+            "frame-ancestors 'none'",
+            "base-uri 'none'",
+        ):
+            assert rule in headers["content-security-policy"]
+
+
+def test_password_concurrency(editor):
+    """Observe real password checks without replacing the verifier."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from time import monotonic
+
+    from wardbook.access import check_password
+
+    active = peak = 0
+    started = threading.Event()
+
+    def observe(frame, event, arg):
+        """Count overlapping entries in the real verifier."""
+        nonlocal active, peak
+        if frame.f_code is check_password.__code__:
+            if event == "call":
+                active += 1
+                peak = max(active, peak)
+                started.set()
+            elif event == "return":
+                active -= 1
+
+    def attempt():
+        """Perform a normal unsuccessful login."""
+        return editor.post(
+            "/sign-in",
+            data={"username": "unknown", "password": secrets.token_urlsafe()},
+        ).status_code
+
+    threading.setprofile_all_threads(observe)
+    try:
+        with ThreadPoolExecutor(6) as pool:
+            attempts = [pool.submit(attempt) for _ in range(6)]
+            assert started.wait(5)
+            start = monotonic()
+            assert editor.get("/customers").url.path == "/customers"
+            duration = monotonic() - start
+            assert all(task.result() == 401 for task in attempts)
+    finally:
+        threading.setprofile_all_threads(None)
+    print(f"Peak checks {peak}, customer page {duration * 1000:.1f} ms")
+    assert 1 <= peak <= 2
+
+
+def test_trusted_https_proxy(staff):
+    """Only a trusted proxy can supply the browser-facing scheme."""
+    from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
+
+    client, password = staff
+    proxy = ProxyHeadersMiddleware(client.app, trusted_hosts="127.0.0.1")
+    headers = {"Origin": "https://example.org", "X-Forwarded-Proto": "https"}
+    with TestClient(
+        proxy, base_url="http://example.org", client=("127.0.0.1", 8800)
+    ) as browser:
+        response = browser.post(
+            "/sign-in",
+            headers=headers,
+            data={"username": "pacs2", "password": password},
+            follow_redirects=False,
+        )
+        assert response.status_code == 303
+        assert "secure" in response.headers["set-cookie"].lower()
+        response = browser.post(
+            "/sign-in", headers=dict(headers, Origin="http://example.org")
+        )
+        assert response.status_code == 403

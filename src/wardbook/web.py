@@ -1,0 +1,360 @@
+"""Staff sign-in and customer pages."""
+
+import json
+import secrets
+from datetime import date
+from hashlib import sha256
+from pathlib import Path
+from time import monotonic
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
+from itsdangerous import BadData, URLSafeTimedSerializer
+from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
+from starlette.concurrency import run_in_threadpool
+from starlette.middleware.body_limit import RequestBodyLimitMiddleware
+
+from wardbook import records
+from wardbook.access import PRODUCTS, check_password
+from wardbook.models import Account, Country, Staff, open_database
+
+HERE = Path(__file__).parent
+templates = Jinja2Templates(directory=HERE / "templates")
+pages = APIRouter()
+LIFETIME = 12 * 3600
+
+
+def render(request, name, status=200, **context):
+    """Render local HTML without caching private pages."""
+    return templates.TemplateResponse(
+        request, name + ".html", context, status, headers={"Cache-Control": "no-store"}
+    )
+
+
+def unavailable(request, error):
+    """Keep storage details out of browser responses."""
+    return render(
+        request,
+        "error",
+        503,
+        title="Database unavailable",
+        error="WardBook cannot reach the database. Try again in a moment.",
+    )
+
+
+def identify(request):
+    """Verify the cookie, server session and current staff account."""
+    state = request.app.state
+    try:
+        nonce = state.signer.loads(request.cookies.get("session", ""), max_age=LIFETIME)
+    except BadData:
+        return None
+    key = sha256(nonce.encode()).digest()
+    request.state.key = key
+    username, expires = state.logins.get(key, (None, 0))
+    if expires > monotonic():
+        with state.sessions() as db:
+            return db.get(Staff, username)
+    return None
+
+
+def logout(request):
+    """Revoke the login even if another browser has the cookie."""
+    request.app.state.logins.pop(getattr(request.state, "key", None), None)
+    response = RedirectResponse("/sign-in", 303)
+    if "session" in request.cookies:
+        response.delete_cookie("session")
+    return response
+
+
+def create_app(folder: Path) -> FastAPI:
+    """Give each server process its own signing key and live sessions."""
+    app = FastAPI(openapi_url=None)
+    app.add_middleware(RequestBodyLimitMiddleware, max_body_size=64 * 1024)
+    app.state.sessions = open_database(folder / "wardbook.db")
+    app.state.signer = URLSafeTimedSerializer(secrets.token_bytes(32))
+    app.state.logins = {}
+    app.add_exception_handler(SQLAlchemyError, unavailable)
+
+    @app.middleware("http")
+    async def require_staff(request, call_next):
+        """Protect new routes by default, including all write methods."""
+        if request.scope["path"] not in ("/sign-in", "/static/style.css"):
+            try:
+                staff = await run_in_threadpool(identify, request)
+            except SQLAlchemyError as error:
+                return unavailable(request, error)
+            if staff is None:
+                return logout(request)
+            request.state.staff = staff
+        response = await call_next(request)
+        if response.status_code == 413:
+            return render(
+                request,
+                "error",
+                413,
+                title="Form too large",
+                error="Shorten the text and submit the form again.",
+            )
+        return response
+
+    app.include_router(pages)
+    return app
+
+
+async def read_form(request: Request):
+    """Accept the URL-encoded forms sent by these pages."""
+    if (
+        request.headers.get("content-type", "").split(";")[0]
+        != "application/x-www-form-urlencoded"
+    ):
+        raise HTTPException(415, "Use the form on this page.")
+    return dict(await request.form())
+
+
+Form = Annotated[dict, Depends(read_form)]
+
+
+@pages.get("/static/style.css")
+def stylesheet():
+    """Serve only the local style sheet."""
+    return FileResponse(HERE / "static" / "style.css")
+
+
+@pages.get("/sign-in")
+def sign_in(request: Request):
+    """Show the staff login form."""
+    return render(request, "login")
+
+
+@pages.post("/sign-in")
+async def authenticate(request: Request, form: Form):
+    """Keep password hashing off the event loop."""
+    state = request.app.state
+
+    def verify():
+        """Read credentials in the worker's own database session."""
+        with state.sessions() as db:
+            return check_password(
+                db, form.get("username", ""), form.get("password", "")
+            )
+
+    staff = await run_in_threadpool(verify)
+    if staff is None:
+        return render(
+            request,
+            "login",
+            401,
+            error="Check your username and password and try again.",
+        )
+    now = monotonic()
+    state.logins = {key: entry for key, entry in state.logins.items() if entry[1] > now}
+    nonce = secrets.token_urlsafe()
+    state.logins[sha256(nonce.encode()).digest()] = (staff.username, now + LIFETIME)
+    response = RedirectResponse("/customers", 303)
+    response.set_cookie(
+        "session",
+        state.signer.dumps(nonce),
+        max_age=LIFETIME,
+        httponly=True,
+        samesite="lax",
+        secure=request.url.scheme == "https",
+    )
+    return response
+
+
+@pages.post("/sign-out")
+async def sign_out(request: Request):
+    """End this session."""
+    return logout(request)
+
+
+@pages.get("/")
+def home():
+    """Open the customer list."""
+    return RedirectResponse("/customers", 303)
+
+
+@pages.get("/customers")
+def customers(request: Request, q: str = ""):
+    """Match literal Unicode substrings in all three lookup fields."""
+    term = q.strip().casefold()
+    with request.app.state.sessions() as db:
+        rows = db.scalars(select(Account).order_by(Account._branch_key))
+        matches = [
+            row
+            for row in rows
+            if any(
+                term in value.casefold()
+                for value in (row.Name, row.Site, row.BillingCountry)
+            )
+        ]
+        return render(request, "customers", customers=matches, q=q)
+
+
+def revision(account):
+    """Fingerprint the branch and installation identities as displayed."""
+    products = sorted((a.Id, a.Product__c, a.Version__c) for a in account.assets)
+    values = [
+        account.Id,
+        account.Name,
+        account.Site,
+        account.BillingCountry,
+        account.ContractEndDate__c.isoformat(),
+        products,
+    ]
+    return sha256(json.dumps(values).encode()).hexdigest()
+
+
+def customer_form(request, db, account=None, form=None, status=200, error=None):
+    """Keep rejected values, including invalid dates."""
+    current = revision(account) if account else ""
+    countries = db.scalars(select(Country.Name).order_by(Country.Name)).all()
+    return render(
+        request,
+        "customer_form",
+        status,
+        account=account,
+        countries=countries,
+        values=form if form is not None else account or {},
+        revision=current,
+        conflict=account and form is not None and form.get("revision") != current,
+        error=error,
+    )
+
+
+def profile(request, db, account, form=None, status=200, error=None):
+    """List the versions and offer only uninstalled products."""
+    installed = {asset.Product__c: asset for asset in account.assets}
+    available = [name for name in PRODUCTS if name not in installed]
+    return render(
+        request,
+        "profile",
+        status,
+        account=account,
+        installed=installed,
+        available=available,
+        revision=revision(account),
+        form=form if status == 422 else {},
+        rejected=form if status == 409 else None,
+        error=error,
+    )
+
+
+def save_customer(db, account, form):
+    """Convert the browser's calendar date before applying profile rules."""
+    fields = form.copy()
+    end = fields.get("ContractEndDate__c")
+    if end:
+        try:
+            parsed = date.fromisoformat(end)
+            if parsed.isoformat() != end:
+                raise ValueError
+        except ValueError:
+            raise records.RecordError(
+                "INVALID_FIELD",
+                "Enter a valid contract end date in YYYY-MM-DD format.",
+                ["ContractEndDate__c"],
+            ) from None
+        fields["ContractEndDate__c"] = parsed
+    return records.save_account(db, fields, account)
+
+
+def save_product(db, account, form):
+    """Resolve the selected product only within this branch."""
+    name = form.get("Product__c")
+    version = form.get("Version__c")
+    action = form.get("action")
+    if action == "add":
+        records.add_asset(db, account, name, version)
+        return account
+    asset = next((a for a in account.assets if a.Product__c == name), None)
+    if not asset or action not in ("change", "remove"):
+        raise records.RecordError(
+            "INVALID_FIELD", "Choose an installed product.", ["Product__c"]
+        )
+    if action == "change":
+        records.change_version(db, asset, version)
+    else:
+        records.remove_asset(db, asset)
+    return account
+
+
+def not_found(request):
+    """Explain how to recover from a missing profile."""
+    return render(
+        request,
+        "error",
+        404,
+        title="Not found",
+        error="This branch no longer exists. Search Customers again.",
+    )
+
+
+def submit(request, account_id, form, save, show):
+    """Check the displayed revision under the same write lock as the save."""
+    with request.app.state.sessions() as db:
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        account = db.get(Account, account_id) if account_id else None
+        if account_id and not account:
+            return not_found(request)
+        if account and revision(account) != form.get("revision"):
+            return show(
+                request,
+                db,
+                account,
+                form,
+                409,
+                "This profile changed. Review the latest profile before saving again.",
+            )
+        try:
+            saved = save(db, account, form)
+        except records.RecordError as error:
+            db.rollback()
+            status = 409 if error.code == "DUPLICATE_VALUE" else 422
+            return show(request, db, account, form, status, error.message)
+        path = "/customers/" + saved.Id
+        db.commit()
+        return RedirectResponse(path, 303)
+
+
+@pages.get("/customers/new")
+@pages.get("/customers/{account_id}/edit")
+def edit(request: Request):
+    """Open a blank or prefilled profile."""
+    account_id = request.path_params.get("account_id")
+    with request.app.state.sessions() as db:
+        account = db.get(Account, account_id) if account_id else None
+        if account_id and not account:
+            return not_found(request)
+        return customer_form(request, db, account)
+
+
+@pages.post("/customers/new")
+@pages.post("/customers/{account_id}/edit")
+def save(request: Request, form: Form):
+    """Save a new or edited customer."""
+    return submit(
+        request,
+        request.path_params.get("account_id"),
+        form,
+        save_customer,
+        customer_form,
+    )
+
+
+@pages.get("/customers/{account_id}")
+def detail(request: Request, account_id: str):
+    """Show the current contract and installed products."""
+    with request.app.state.sessions() as db:
+        account = db.get(Account, account_id)
+        return profile(request, db, account) if account else not_found(request)
+
+
+@pages.post("/customers/{account_id}")
+def products(request: Request, account_id: str, form: Form):
+    """Apply a product form and reopen the branch."""
+    return submit(request, account_id, form, save_product, profile)

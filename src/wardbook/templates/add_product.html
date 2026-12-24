@@ -1,0 +1,17 @@
+<details{% if form.action == "add" %} open{% endif %}>
+  <summary>Add product</summary>
+  <form method="post" class="sheet">
+    <input type="hidden" name="revision" value="{{ revision }}">
+    <label>Product
+      <select name="Product__c">
+        {% for name in available %}
+        <option value="{{ name }}"{% if form.Product__c == name %} selected{% endif %}>{{ name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Version (leave blank if unsure)
+      <input name="Version__c" dir="auto" value="{{ form.Version__c if form.action == 'add' else '' }}">
+    </label>
+    <button name="action" value="add">Add product</button>
+  </form>
+</details>

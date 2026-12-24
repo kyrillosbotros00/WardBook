@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}{{ "Edit" if account else "Add" }} customer{% endblock %}
+{% block content %}
+<form method="post" class="sheet">
+  <h1>{{ self.title() }}</h1>
+  {% if account and not conflict %}<input type="hidden" name="revision" value="{{ revision }}">{% endif %}
+  <label>Customer name<input name="Name" dir="auto" value="{{ values.Name }}" required></label>
+  <label>Branch name<input name="Site" dir="auto" value="{{ values.Site }}" required></label>
+  <label>Country
+    <select name="BillingCountry" required>
+      <option value="">Choose a country</option>
+      {% if values.BillingCountry and values.BillingCountry not in countries %}
+      <option value="{{ values.BillingCountry }}" selected dir="auto">{{ values.BillingCountry }}</option>
+      {% endif %}
+      {% for country in countries %}
+      <option value="{{ country }}"{% if country == values.BillingCountry %} selected{% endif %}>{{ country }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Contract end date (YYYY-MM-DD)
+    <input name="ContractEndDate__c" value="{{ values.ContractEndDate__c }}" dir="auto" required>
+  </label>
+  <div class="actions">
+    {% if conflict %}
+    <a href="/customers/{{ account.Id }}">Review current profile</a>
+    {% else %}
+    <button>Save customer</button>
+    <a href="/customers{% if account %}/{{ account.Id }}{% endif %}">Cancel</a>
+    {% endif %}
+  </div>
+</form>
+{% endblock %}

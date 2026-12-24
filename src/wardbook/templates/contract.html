@@ -1,0 +1,2 @@
+{% if account.ContractActive__c %}<strong class="active">Active</strong> until{% else %}<strong class="expired">Expired</strong> on{% endif %}
+<time datetime="{{ account.ContractEndDate__c }}">{{ account.ContractEndDate__c.strftime('%d %b %Y') }}</time>

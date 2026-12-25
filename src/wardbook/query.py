@@ -180,8 +180,9 @@ def _value(name, kind, token):
             value.encode()
             return value
         if kind is int and re.fullmatch(r"-?[0-9]+", token):
-            if len(token) <= 20:
-                value = int(token)
+            digits = token.removeprefix("-").lstrip("0") or "0"
+            if len(digits) <= 19:
+                value = -int(digits) if token.startswith("-") else int(digits)
                 if -(2**63) <= value < 2**63:
                     return value
             raise RecordError(

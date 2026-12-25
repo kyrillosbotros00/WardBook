@@ -662,3 +662,22 @@ def test_invalid_users_literal(demo, literal):
     assert "30" in error.value.message
     if len(literal) >= 19:
         assert "too large" in error.value.message
+
+
+@pytest.mark.parametrize(
+    "comparison, expected",
+    [
+        ("= 0000000000000000000030", [30]),
+        pytest.param("= " + "0" * 5000 + "30", [30], id="padded"),
+        pytest.param("> " + "0" * 5000, [12, 15, 30, 45, 80, 120], id="zeros"),
+        pytest.param("< -" + "0" * 5000 + "30", [], id="negative"),
+    ],
+)
+def test_padded_users_literal(demo, comparison, expected):
+    """Ignore leading zeros while preserving the sign of a numeric filter."""
+    rows = run_query(
+        demo,
+        f"SELECT ConcurrentUsers__c FROM Account WHERE ConcurrentUsers__c {comparison} "
+        "ORDER BY ConcurrentUsers__c",
+    )["records"]
+    assert [row["ConcurrentUsers__c"] for row in rows] == expected

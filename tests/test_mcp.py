@@ -269,12 +269,16 @@ async def test_duplicate(demo, parallel):
         assert only["Id"] == first.structured_content["id"]
 
 
-async def test_permissions(demo):
-    """Disallow other objects and staff-only fields without saving a case."""
+async def test_permissions(demo, fields):
+    """Refuse complete accounts and staff-only fields without saving either record."""
+    account = fields | {
+        "Name": f"Demo {uuid4().hex}",
+        "ContractEndDate__c": fields["ContractEndDate__c"].isoformat(),
+    }
     async with demo.connect() as client:
         args = await ticket(client, Status="Closed")
         for values, name in [
-            ({"sobject-name": "Account", "body": {"Name": "Demo"}}, "sobject-name"),
+            ({"sobject-name": "Account", "body": account}, "sobject-name"),
             (args, "Status"),
         ]:
             failure(
@@ -282,6 +286,9 @@ async def test_permissions(demo):
                 "INSUFFICIENT_ACCESS_OR_READONLY",
                 [name],
             )
+        assert not await read(
+            client, f"SELECT Id FROM Account WHERE Name='{account['Name']}'"
+        )
         key = args["body"]["EscalationKey__c"]
         assert not await read(
             client, f"SELECT Id FROM Case WHERE Subject='{args['body']['Subject']}'"
@@ -579,27 +586,29 @@ async def test_request_limit(demo):
 
 
 @local
-async def test_query_limits(demo):
-    """Refuse partial answers and allow an explicit limit at the boundary."""
+@pytest.mark.parametrize(
+    "column,count", [("Transcript__c", 4), ("Id", 2001)], ids=["bytes", "rows"]
+)
+async def test_query_limits(demo, column, count):
+    """Exceed only one limit and verify that one fewer record fits."""
     from wardbook.records import create_case
 
     async with demo.connect() as client:
         args = await ticket(client)
     body = args["body"]
     del body["EscalationKey__c"]
+    if column == "Transcript__c":
+        # Each ش uses two UTF-8 bytes, so four chats fill 1 MiB before JSON.
+        body[column] = "ش" * 131_072
     with demo.sessions.begin() as db:
-        for index in range(2001):
-            create_case(
-                db, body | {"Transcript__c": "ش" * 131072 if index < 4 else None}
-            )
+        for _ in range(count):
+            create_case(db, body)
     async with demo.connect() as client:
-        where = f" FROM Case WHERE Subject='{body['Subject']}'"
-        for column, count in [("Transcript__c", 3), ("Id", 2000)]:
-            query = "SELECT " + column + where + " ORDER BY CaseNumber"
-            result = await client.call_tool(QUERY, {"query": query})
-            message = failure(result, "MALFORMED_QUERY", [])
-            assert "LIMIT" in message and "conditions" in message
-            assert len(await read(client, query + f" LIMIT {count}")) == count
+        query = f"SELECT {column} FROM Case WHERE Subject='{body['Subject']}'"
+        result = await client.call_tool(QUERY, {"query": query})
+        message = failure(result, "MALFORMED_QUERY", [])
+        assert "LIMIT" in message and "conditions" in message
+        assert len(await read(client, query + f" LIMIT {count - 1}")) == count - 1
 
 
 @local

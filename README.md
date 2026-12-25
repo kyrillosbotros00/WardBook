@@ -15,11 +15,11 @@ Choose one command below. Enter a password when prompted. Your typing stays hidd
 - **Try the demo** with `docker compose exec wardbook wardbook demo`. It requires an empty database with no customers or staff. Sign in as `manager` for all teams. The nine team accounts are `pacs1`, `pacs2`, `pacs3`, `ris1`, `ris2`, `ris3`, `erp1`, `erp2` and `erp3`.
 - **Create staff** with `docker compose exec wardbook wardbook add-staff sam RIS 3`. This creates the login `sam` for RIS in zone 3. Choose PACS, RIS or ERP and zone 1, 2 or 3, or replace `RIS 3` with `all` for all teams.
 
-**Every project copy on this computer shares the same Docker volume.** Adding staff leaves all ten demo accounts active with their shared password. Before real use, remove the demo with `docker compose down -v`. This deletes all data. Run the start command again and create staff in the empty database.
+**With the default Compose project name, every copy on this computer shares the same Docker volume.** Adding staff leaves all ten demo accounts active with their shared password. Before real use, remove the demo with `docker compose down -v`. This deletes all data. Run the start command again and create staff in the empty database.
 
 ## Connect an app
 
-Create one token per app. Save it privately when it appears. Each command prints the token once and immediately revokes that app’s previous token.
+Create one token per app. Never create tokens in a recorded terminal. Save it privately when it appears. Each command prints the token once and immediately revokes that app’s previous token.
 
 ```sh
 docker compose exec wardbook wardbook new-token agents

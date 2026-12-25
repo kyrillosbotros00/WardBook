@@ -312,9 +312,11 @@ def profile_values(account):
     ]
 
 
-def customer_form(request, db, account=None, form=None, status=200, error=None):
+def customer_form(
+    request, db, account=None, form=None, status=200, error=None, checked_revision=None
+):
     """Keep rejected values, including invalid dates."""
-    current = revision(account) if account else ""
+    current = checked_revision or (revision(account) if account else "")
     countries = db.scalars(select(Country.Name).order_by(Country.Name)).all()
     return render(
         request,
@@ -329,7 +331,9 @@ def customer_form(request, db, account=None, form=None, status=200, error=None):
     )
 
 
-def profile(request, db, account, form=None, status=200, error=None):
+def profile(
+    request, db, account, form=None, status=200, error=None, checked_revision=None
+):
     """List the versions and offer only uninstalled products."""
     installed = {asset.Product__c: asset for asset in account.assets}
     available = [name for name in PRODUCTS if name not in installed]
@@ -339,13 +343,9 @@ def profile(request, db, account, form=None, status=200, error=None):
         status,
         account=account,
         installed=installed,
-        cases=db.scalars(
-            select(Case)
-            .where(Case.AccountId == account.Id)
-            .order_by(Case.CreatedDate.desc(), Case.CaseNumber.desc())
-        ).all(),
+        cases=ticket_rows(db, account_id=account.Id),
         available=available,
-        revision=revision(account),
+        revision=checked_revision or revision(account),
         form=form if status == 422 else {},
         rejected=form if status == 409 else None,
         error=error,
@@ -422,7 +422,8 @@ def submit(request, identifier, form, save, show, *, ticket=False):
             label = "profile"
         if identifier and not record:
             return not_found(request)
-        if record and revision(record) != form.get("revision"):
+        checked_revision = revision(record) if record else None
+        if record and checked_revision != form.get("revision"):
             return show(
                 request,
                 db,
@@ -436,7 +437,15 @@ def submit(request, identifier, form, save, show, *, ticket=False):
         except records.RecordError as error:
             db.rollback()
             status = 409 if error.code == "DUPLICATE_VALUE" else 422
-            return show(request, db, record, form, status, error.message)
+            return show(
+                request,
+                db,
+                record,
+                form,
+                status,
+                error.message,
+                checked_revision=checked_revision,
+            )
         path = "/tickets/" + saved.CaseNumber if ticket else "/customers/" + saved.Id
         db.commit()
         return RedirectResponse(path, 303)
@@ -481,6 +490,18 @@ def products(request: Request, account_id: str, form: Form):
     return submit(request, account_id, form, save_product, profile)
 
 
+def ticket_rows(db, account_id=None, **filters):
+    """Read only the displayed columns, omitting branch names on profiles."""
+    query = records.case_query(**filters).with_only_columns(
+        Case.CaseNumber, Case.Subject, Case.Status
+    )
+    if account_id is None:
+        query = query.join(Case.account).add_columns(Account.Name, Account.Site)
+    else:
+        query = query.where(Case.AccountId == account_id)
+    return db.execute(query).all()
+
+
 @pages.get("/tickets")
 def tickets(request: Request):
     """Default omitted filters to the signed-in team, keeping All explicit."""
@@ -510,7 +531,7 @@ def tickets(request: Request):
             "tickets",
             filters=filters,
             selected=selected,
-            cases=records.list_cases(db, **criteria),
+            cases=ticket_rows(db, **criteria),
         )
 
 
@@ -535,7 +556,9 @@ def find_ticket(db, number):
     return db.scalar(select(Case).where(Case.CaseNumber == number))
 
 
-def ticket_page(request, db, case, form=None, status=200, error=None):
+def ticket_page(
+    request, db, case, form=None, status=200, error=None, checked_revision=None
+):
     """Show the reported version alongside live branch details."""
     code = (case.Language__c or "").strip()
     return render(
@@ -544,7 +567,7 @@ def ticket_page(request, db, case, form=None, status=200, error=None):
         status,
         case=case,
         account=case.account,
-        revision=revision(case),
+        revision=checked_revision or revision(case),
         choices=records.CASE_CHOICES,
         values=case if form is None else form,
         conflict=status == 409,

@@ -1,41 +1,88 @@
 # WardBook
 
-WardBook manages customer profiles and support tickets. Staff use the browser. Live chat and support agents connect through MCP.
+Staff manage customer profiles and tickets in a browser. Live chat and support agents read records and open tickets through MCP.
 
-A customer can have several branches. Each profile describes one branch and lists its installed products. Each branch can have one version per product. Leave the version blank when it is unknown.
+## Start with Docker
 
-WardBook records one optional concurrent user count per profile and does not enforce it. Enter a whole number from 1 to 1,000,000 using digits only (0–9), or leave it blank if unknown.
+Run `docker compose up --build -d` in the project folder. Open http://localhost:8001.
 
-Sign-in opens your team’s tickets. The ticket’s product and the branch’s current zone determine the team. Filter by product, zone or status to see other teams. Each profile links to its branch’s tickets. Closing a ticket requires a resolution.
+## First setup
 
-The query reader supports SOQL SELECT on Account, Asset and Case, with AND conditions, one ORDER BY and one LIMIT. Assets and tickets can include account fields such as `Account.Name`. Queries return `null` for an empty `ConcurrentUsers__c`.
+Choose one. Enter a nonblank, single-line password at the hidden prompt. **Success prints nothing.**
 
-Run the tests with `uv run pytest` and check style with `uv run ruff check`.
+- **Demo** — `docker compose exec wardbook wardbook demo` needs an empty database (no customers or staff). Sign in as `manager`. All ten accounts share your password. Never use them for real work.
+- **Staff** — `docker compose exec wardbook wardbook add-staff sam RIS 3` creates `sam`. Choose PACS, RIS or ERP and zone 1–3, or replace `RIS 3` with `all` for all teams.
 
-## Setup
+Save each token privately. It prints once. Reissuing immediately revokes that app’s previous token.
 
-Set `WARDBOOK_DATA` to a folder only you can use (default `data`). Keep real data outside the project folder. Staff and demo commands prompt for a hidden password.
+```sh
+docker compose exec wardbook wardbook new-token agents
+docker compose exec wardbook wardbook new-token live-chat
+```
 
-- `uv run wardbook add-staff sam RIS 3` creates a login for one team. Replace `RIS 3` with `all` for all teams.
-- `uv run wardbook new-token agents` replaces the app’s token and prints it once. Use `live-chat` for the other app.
-- `uv run wardbook demo` loads seven branches and three tickets into a database without customers or staff. The ten demo accounts share one password and are not for real use.
-
-Start with `uv run wardbook serve` and open http://localhost:8001. The server listens on all interfaces, so use a private network.
+Keep one profile per branch. Leave unknown versions or counts blank. Concurrent users (1–1,000,000, digits 0–9) is informational. Product and current branch zone determine the team. Closing a ticket requires a resolution.
 
 ## Connect an app
 
-Use Streamable HTTP at `http://localhost:8001/platform/mcp/v1/platform/sobject-mutations`. Send the token from `new-token` as a Bearer token on every request. Replacing it revokes the old token immediately.
+Use Streamable HTTP. Send a Bearer token in `Authorization` on every request.
 
-- `soqlQuery` takes a SOQL `query` to read accounts, assets or tickets.
-- `createSobjectRecord` takes `sobject-name` set to `Case` and a `body` containing ticket fields. Apps cannot update or delete records.
+- Local — `http://localhost:8001/platform/mcp/v1/platform/sobject-mutations`
+- On `wardbook_default` — `http://wardbook:8001/platform/mcp/v1/platform/sobject-mutations`
 
-Find the branch with `SELECT Id FROM Account WHERE Name='Nile Crest Hospital' AND Site='Cairo'`. Use its returned `Id` in this Case body. Generate a unique escalation key for each ticket. If a create call ends without an answer because the server is busy or the connection breaks, send it again with the same escalation key. On retry, `DUPLICATE_VALUE` means the first call saved the ticket.
+Pass this `query` to `soqlQuery`. Use the demo branch’s `Id` as `AccountId`.
+
+```sql
+SELECT Id FROM Account WHERE Name='Nile Crest Hospital' AND Site='Cairo'
+```
+
+Mask patient data. For `createSobjectRecord`, set `sobject-name` to `Case`. Give each escalation a unique key in `body`.
 
 ```json
 {"AccountId":"<branch Id>","Product__c":"PACS","Subject":"Images missing","EscalationKey__c":"<unique key>"}
 ```
 
-Requests allow 2 MiB. Queries allow 16,384 characters and return up to 2,000 records or 1 MiB of data, whichever comes first.
-Character limits are 18 for `AccountId`, 80 each for supplied name and email, 255 each for subject, version, language, escalation reason and key, 32,000 for description and 131,072 for chat. Description and chat each allow 2,000 lines.
+**No reply? Retry up to three times with the same key.** On retry, `DUPLICATE_VALUE` means the ticket exists. Apps cannot update or delete records.
 
-Set `WARDBOOK_HOSTS` before starting the server to replace the default MCP hosts (`localhost,127.0.0.1,wardbook`). Use comma-separated names without ports. Each name works on any port.
+- SOQL SELECT supports Account, Asset and Case, AND conditions, one ORDER BY and one LIMIT. Assets and cases can include `Account.Name`. Unknown `ConcurrentUsers__c` returns `null`.
+- Queries allow 16,384 characters. Results must fit 2,000 records and 1 MiB. Requests allow 2 MiB. Uploads over 30 seconds get HTTP 408.
+- Subject and key allow 255 characters each, description 32,000 and chat 131,072. Description and chat each allow 2,000 lines.
+
+## Back up, restore and update
+
+Backups contain **all customer data**. Keep them private and outside the project. This overwrites the previous backup.
+
+```sh
+docker compose stop &&
+(umask 077 && docker compose run --rm -T wardbook tar -cf - -C /data . > "$HOME/wardbook-backup.tar")
+docker compose start
+```
+
+Restore only into a **new, empty volume** with WardBook stopped.
+
+```sh
+docker compose run --rm -T wardbook tar -xf - -C /data < "$HOME/wardbook-backup.tar" &&
+docker compose up -d
+```
+
+To update, replace the project files and run `docker compose up --build -d`. Updates and `docker compose down` keep `wardbook_data`. **`docker compose down -v` deletes it.**
+
+## HTTPS for real use
+
+Keep port 8001 on loopback. Have the HTTPS proxy preserve `Host` and set `X-Forwarded-Proto` to `https` for secure cookies and forms. Exclude request bodies and `Authorization` from logs.
+
+For a local proxy using 127.0.0.1:8001, trust Docker’s gateway.
+
+```sh
+docker network inspect wardbook_default --format '{{(index .IPAM.Config 0).Gateway}}'
+```
+
+For a container proxy, use its IP on `wardbook_default`. Recheck after recreating either network or proxy container.
+
+Set these in `.env` beside `compose.yaml`, then run `docker compose up -d`.
+
+- Set `FORWARDED_ALLOW_IPS` to that address only (default `127.0.0.1`). Never use `*`.
+- `WARDBOOK_HOSTS` replaces `localhost,127.0.0.1,wardbook`. Include the public MCP hostname and any names still needed, comma-separated without ports. Empty values prevent startup.
+
+## Develop without Docker
+
+Use uv and Python 3.14 on a private network. `uv run wardbook serve` listens on all interfaces. Set `WARDBOOK_DATA` to a private folder (default `data`). For setup, replace `docker compose exec wardbook` with `uv run`. Run `uv run pytest` and `uv run ruff check`.

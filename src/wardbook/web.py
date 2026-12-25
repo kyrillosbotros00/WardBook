@@ -1,7 +1,9 @@
 """Staff sign-in and customer pages."""
 
 import json
+import logging
 import secrets
+import traceback
 from asyncio import Semaphore
 from datetime import date
 from hashlib import sha256
@@ -20,6 +22,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.body_limit import RequestBodyLimitMiddleware
+from starlette.middleware.exceptions import ExceptionMiddleware
 
 from wardbook import records
 from wardbook.access import PRODUCTS, check_password
@@ -79,12 +82,14 @@ def logout(request):
 
 
 def foreign_write(request):
-    """Reject conflicting browser metadata while allowing programmatic clients."""
+    """Require at least one same-origin signal and reject conflicting headers."""
     if request.method in {"GET", "HEAD", "OPTIONS"}:
         return False
     sites = request.headers.getlist("sec-fetch-site")
     origins = request.headers.getlist("origin")
     expected = f"{request.scope['scheme']}://{request.headers.get('host', '')}"
+    if not sites and not origins:
+        return True
     if sites and sites != ["same-origin"]:
         return True
     return bool(origins) and (
@@ -106,6 +111,29 @@ def page_error(request, error):
     if isinstance(error, StarletteHTTPException) and error.headers:
         response.headers.update(error.headers)
     return response
+
+
+def unexpected_failure(request, error):
+    """Log the failure location without its message, locals or submitted values."""
+    frames = traceback.extract_tb(error.__traceback__)
+    origin = frames[-1]
+    location = f"{Path(origin.filename).name}:{origin.lineno} {origin.name}"
+    for frame in reversed(frames):
+        path = Path(frame.filename)
+        if path.is_relative_to(HERE):
+            if frame is not origin:
+                location += f" from {path.name}:{frame.lineno} {frame.name}"
+            break
+    logging.getLogger("uvicorn.error").error(
+        "Unhandled %s at %s", type(error).__name__, location
+    )
+    return render(
+        request,
+        "error",
+        500,
+        title="Something went wrong",
+        error="Try again in a moment.",
+    )
 
 
 def create_app(folder: Path) -> FastAPI:
@@ -141,6 +169,8 @@ def create_app(folder: Path) -> FastAPI:
                 error="Shorten the text and submit the form again.",
             )
         return response
+
+    app.add_middleware(ExceptionMiddleware, handlers={Exception: unexpected_failure})
 
     @app.middleware("http")
     async def browser_policy(request, call_next):

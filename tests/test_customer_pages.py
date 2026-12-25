@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from html import unescape
 
 import pytest
+from fastapi import Request
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -14,6 +15,8 @@ from wardbook.models import Account, Staff, open_database
 from wardbook.records import save_account
 from wardbook.setup import load_demo, next_year
 from wardbook.web import create_app
+
+BROWSER = {"Origin": "http://testserver"}
 
 
 def login(client, password):
@@ -46,7 +49,7 @@ def demo(tmp_path_factory, school):
                 session,
                 dict(school, Name=name, ContractEndDate__c=datetime.now(UTC).date()),
             )
-    with TestClient(create_app(folder)) as client:
+    with TestClient(create_app(folder), headers=BROWSER) as client:
         login(client, password)
         yield client
 
@@ -57,7 +60,7 @@ def staff(tmp_path):
     password = secrets.token_urlsafe()
     with open_database(tmp_path / "wardbook.db").begin() as session:
         add_staff(session, "pacs2", password, "PACS", "2")
-    with TestClient(create_app(tmp_path)) as client:
+    with TestClient(create_app(tmp_path), headers=BROWSER) as client:
         yield client, password
 
 
@@ -96,7 +99,9 @@ def test_sign_in_required(tmp_path, path, method):
     """Even newly registered pages require sign-in."""
     app = create_app(tmp_path)
     app.add_api_route("/future", lambda: "private", methods=[method])
-    response = TestClient(app).request(method, path, follow_redirects=False)
+    response = TestClient(app, headers=BROWSER).request(
+        method, path, follow_redirects=False
+    )
     assert response.status_code == 303
     assert response.headers["location"] == "/sign-in"
 
@@ -539,12 +544,12 @@ def test_password_concurrency(editor):
     """Observe real password checks without replacing the verifier."""
     import threading
     from concurrent.futures import ThreadPoolExecutor
-    from time import monotonic
 
     from wardbook.access import check_password
 
     active = peak = 0
-    started = threading.Event()
+    both_started = threading.Event()
+    resume = threading.Event()
 
     def observe(frame, event, arg):
         """Count overlapping entries in the real verifier."""
@@ -553,7 +558,9 @@ def test_password_concurrency(editor):
             if event == "call":
                 active += 1
                 peak = max(active, peak)
-                started.set()
+                if active == 2:
+                    both_started.set()
+                resume.wait()
             elif event == "return":
                 active -= 1
 
@@ -568,15 +575,18 @@ def test_password_concurrency(editor):
     try:
         with ThreadPoolExecutor(6) as pool:
             attempts = [pool.submit(attempt) for _ in range(6)]
-            assert started.wait(5)
-            start = monotonic()
-            assert editor.get("/customers").url.path == "/customers"
-            duration = monotonic() - start
+            try:
+                for task in attempts:
+                    task.add_done_callback(lambda _: both_started.set())
+                both_started.wait()
+                assert active == 2
+                assert editor.get("/customers").url.path == "/customers"
+            finally:
+                resume.set()
             assert all(task.result() == 401 for task in attempts)
     finally:
         threading.setprofile_all_threads(None)
-    print(f"Peak checks {peak}, customer page {duration * 1000:.1f} ms")
-    assert 1 <= peak <= 2
+    assert peak == 2
 
 
 def test_trusted_https_proxy(staff):
@@ -618,3 +628,82 @@ def test_two_password_slots(tmp_path):
                 assert slots.locked()
 
     asyncio.run(check_capacity())
+
+
+def test_missing_sign_in_origin(staff):
+    """Valid credentials alone cannot start a browser session."""
+    client, password = staff
+    with TestClient(client.app) as program:
+        response = program.post(
+            "/sign-in",
+            data={"username": "pacs2", "password": password},
+            follow_redirects=False,
+        )
+        assert response.status_code == 403
+        assert not program.cookies
+
+
+@pytest.mark.parametrize("path", ["/customers/new", "/sign-out"])
+def test_missing_staff_origin(editor, school, path):
+    """A cookie alone cannot save or end a session."""
+    with TestClient(editor.app, cookies=editor.cookies) as program:
+        response = program.post(path, data=school, follow_redirects=False)
+        assert response.status_code == 403
+    page = editor.get("/customers")
+    assert page.url.path == "/customers" and "École" not in page.text
+
+
+def test_fetch_site_alone(editor, school):
+    """A same-origin fetch signal suffices when Origin is absent."""
+    with TestClient(
+        editor.app, cookies=editor.cookies, headers={"Sec-Fetch-Site": "same-origin"}
+    ) as browser:
+        assert "École" in browser.post("/customers/new", data=school).text
+
+
+def test_unexpected_failure(editor, school, caplog):
+    """An unexpected exception gives a protected page and a sanitized server log."""
+
+    @editor.app.post("/failure")
+    async def fail_save(request: Request):
+        """Raise an exception whose message contains submitted text."""
+        form = await request.form()
+        raise RuntimeError(form["Name"])
+
+    with TestClient(
+        editor.app,
+        cookies=editor.cookies,
+        headers=BROWSER,
+        raise_server_exceptions=False,
+    ) as browser:
+        response = browser.post("/failure", data=school)
+    assert response.status_code == 500
+    assert "<h1>" in response.text and "Try again" in response.text
+    assert "RuntimeError" not in response.text
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.headers["X-Frame-Options"] == "DENY"
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert (
+        response.headers["Content-Security-Policy"]
+        == editor.get("/customers").headers["Content-Security-Policy"]
+    )
+    assert "RuntimeError" in caplog.text and "fail_save" in caplog.text
+    assert re.search(r"test_customer_pages\.py:\d+", caplog.text)
+    assert "École" not in caplog.text + response.text
+
+
+def test_library_failure_location(editor, caplog):
+    """Include the application call site when rendering fails inside Jinja."""
+    from wardbook.web import render
+
+    @editor.app.get("/missing-template")
+    def missing_template(request: Request):
+        """Request an absent template to exercise a library exception."""
+        return render(request, "absent")
+
+    assert editor.get("/missing-template").status_code == 500
+    assert "TemplateNotFound" in caplog.text
+    assert re.search(
+        r"loaders\.py:\d+ get_source from web\.py:\d+ render", caplog.messages[-1]
+    )
+    assert "absent" not in caplog.text

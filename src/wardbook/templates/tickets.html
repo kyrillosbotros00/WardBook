@@ -6,7 +6,7 @@
   {% set staff = request.state.staff %}
   <span>{% if staff.product %}Your team · {{ staff.product }} · {{ staff.zone }}{% else %}All teams{% endif %}</span>
 </div>
-<form class="filters">
+<form class="filters" autocomplete="off">
   {% for field, choices in filters.items() %}
   <label>{{ field|capitalize }}
     <select name="{{ field }}">

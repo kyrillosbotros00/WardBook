@@ -39,26 +39,27 @@ Mask patient data before sending it. To open a ticket, call `createSobjectRecord
 
 ## Back up
 
-Use one terminal in the project folder. You need `tar` on this computer. Backups contain all customer data, password hashes and token hashes. Keep them private on encrypted storage outside the project.
+If a command reports an error, stop there unless the instructions say how to proceed. Use one terminal in the project folder. You need `tar` and `mktemp` on this computer. Backups contain all customer data, password hashes and token hashes. Keep them private on encrypted storage outside the project.
 
 1. Stop WardBook with `docker compose stop`.
 2. Create a private file in your home folder, then write the backup to it. Run each line separately.
 
    ```sh
    file=$(umask 077; mktemp "$HOME/wardbook-$(date +%Y%m%d-%H%M%S)-XXXXXX.tar")
+   printf '%s\n' "$file"
    docker compose run --rm -T wardbook tar -cf - -C /data . > "$file"
    ```
 
-3. Run `tar -tvf "$file" ./wardbook.db`. It must show the database and its size without errors.
+3. Run `tar -tvf "$file" ./wardbook.db`. The listing must show `./wardbook.db` with a size greater than zero and no errors. A zero-byte file means the backup failed. This check confirms only that the database exists and contains data. It cannot verify the contents.
 4. Run `docker compose start` and open http://localhost:8001. If the page doesn’t load after a few seconds, free port 8001 if another program uses it, then run `docker compose up -d --force-recreate` to recreate the container without losing data. If the page still doesn’t load, check `docker compose logs`.
 
 If step 2 or 3 fails, discard the failed backup. Delete the new file if one was created, still do step 4, then try again.
 
 ## Restore
 
-Use one terminal in the project folder. You need `tar` on this computer.
+If a command reports an error, stop there unless the instructions say how to proceed. Use one terminal in the project folder. You need `tar` on this computer.
 
-1. Set `file` to the full path of the backup. Replace the example filename below. Continue only if the listing shows the database and its size without errors.
+1. Set `file` to the full path of the backup. Replace the example filename below. Continue only if the listing shows `./wardbook.db` with a size greater than zero and no errors. If the size is zero, do not use the archive or delete the current volume.
 
    ```sh
    file="$HOME/wardbook-20261225-120000-ABC123.tar"
@@ -67,9 +68,14 @@ Use one terminal in the project folder. You need `tar` on this computer.
 
 2. **`docker compose down -v` deletes the current data.** If you need that data, back it up first and repeat step 1 to select the original archive again. Then run `docker compose down -v`.
 3. Extract into the new, empty volume with `docker compose run --rm -T wardbook tar -xf - -C /data < "$file"`. If extraction fails, the volume may contain only part of the data. Do not start WardBook. Verify a good archive in step 1 and repeat step 2 to remove the partial volume.
-4. Run `docker compose up -d`, sign in and check the customers.
+4. Restoring brings back old staff accounts and makes old app tokens valid again. **Before starting WardBook**, issue a new token for every app whose token you replaced after the backup. Run the corresponding command for each affected app and save the new token privately.
 
-Restoring brings back the old staff accounts and app tokens. If you replaced any tokens after the backup, issue new ones and update the affected apps.
+   ```sh
+   docker compose run --rm wardbook wardbook new-token agents
+   docker compose run --rm wardbook wardbook new-token live-chat
+   ```
+
+5. Run `docker compose up -d`, sign in and check the customers. Give each affected app its new token.
 
 ## Update
 

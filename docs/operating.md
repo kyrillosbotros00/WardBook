@@ -41,13 +41,15 @@ Mask patient data before sending it. To open a ticket, call `createSobjectRecord
 
 If a command reports an error, stop there unless the instructions say how to proceed. Use one terminal in the project folder. You need `tar` and `mktemp` on this computer. Backups contain all customer data, password hashes and token hashes. Keep them private on encrypted storage outside the project.
 
+The `docker run` commands in both sections use `--log-driver none` to keep backups and tokens out of Docker’s logs. If you use another Compose project name, replace both the default volume name `wardbook_data` and the default image name `wardbook-wardbook`. If the volume name doesn’t exist, Docker creates an empty volume and backup step 3 reports an error.
+
 1. Stop WardBook with `docker compose stop`.
 2. Create a private file in your home folder, then write the backup to it. Run each line separately.
 
    ```sh
    file=$(umask 077; mktemp "$HOME/wardbook-$(date +%Y%m%d-%H%M%S)-XXXXXX.tar")
    printf '%s\n' "$file"
-   docker compose run --rm -T wardbook tar -cf - -C /data . > "$file"
+   docker run --rm --log-driver none -v wardbook_data:/data wardbook-wardbook tar -cf - -C /data . > "$file"
    ```
 
 3. Run `tar -tvf "$file" ./wardbook.db`. The listing must show `./wardbook.db` with a size greater than zero and no errors. A zero-byte file means the backup failed. This check confirms only that the database exists and contains data. It cannot verify the contents.
@@ -71,8 +73,8 @@ If a command reports an error, stop there unless the instructions say how to pro
 4. Restoring brings back old staff accounts and makes old app tokens valid again. **Before starting WardBook**, issue a new token for every app whose token you replaced after the backup. Run the corresponding command for each affected app and save the new token privately.
 
    ```sh
-   docker compose run --rm wardbook wardbook new-token agents
-   docker compose run --rm wardbook wardbook new-token live-chat
+   docker run --rm --log-driver none -v wardbook_data:/data wardbook-wardbook wardbook new-token agents
+   docker run --rm --log-driver none -v wardbook_data:/data wardbook-wardbook wardbook new-token live-chat
    ```
 
 5. Run `docker compose up -d`, sign in and check the customers. Give each affected app its new token.

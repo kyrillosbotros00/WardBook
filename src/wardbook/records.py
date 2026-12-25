@@ -263,6 +263,16 @@ def list_cases(
     status: str | None = None,
 ) -> list[Case]:
     """List matching tickets newest first using the current branch zones."""
+    query = (
+        case_query(product, zone, status)
+        .options(joinedload(Case.account))
+        .execution_options(populate_existing=True)
+    )
+    return session.scalars(query).all()
+
+
+def case_query(product=None, zone=None, status=None):
+    """Share ticket filters and ordering across full records and staff lists."""
     for field, value in (
         ("Product__c", product),
         ("Zone__c", zone),
@@ -270,17 +280,11 @@ def list_cases(
     ):
         if value is not None:
             _check_text(field, value)
-    query = (
-        select(Case)
-        .options(joinedload(Case.account))
-        .execution_options(populate_existing=True)
-    )
+    query = select(Case)
     if product is not None:
         query = query.where(Case.Product__c == product)
     if zone is not None:
         query = query.join(Case.account).join(Country).where(Country.Zone == zone)
     if status is not None:
         query = query.where(Case.Status == status)
-    return session.scalars(
-        query.order_by(Case.CreatedDate.desc(), Case.CaseNumber.desc())
-    ).all()
+    return query.order_by(Case.CreatedDate.desc(), Case.CaseNumber.desc())

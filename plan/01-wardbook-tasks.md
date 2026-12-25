@@ -275,11 +275,11 @@ The database lives in the folder named by the setting `WARDBOOK_DATA`, which is 
 | Look at "Add product" on a branch with PACS | Offers only RIS and ERP |
 | Search "nile", "CAIRO", "egypt", "john's", "ÉCOLE" and an Arabic name | Each finds its customers |
 
-- [ ] Write the tests and see them fail
-- [ ] Build the app, the three pages, the style sheet and `wardbook serve`
-- [ ] See the tests pass
-- [ ] Load the demo, open the pages in a browser, wide and narrow, and fix what looks wrong
-- [ ] Commit "feat: sign-in and customer pages"
+- [x] Write the tests and see them fail
+- [x] Build the app, the three pages, the style sheet and `wardbook serve`
+- [x] See the tests pass
+- [x] Load the demo, open the pages in a browser, wide and narrow, and fix what looks wrong
+- [x] Commit "feat: sign-in and customer pages"
 
 ## Task 6: Ticket pages
 

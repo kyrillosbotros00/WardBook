@@ -10,7 +10,7 @@ from sqlalchemy import String, cast, func, literal, or_, select
 from sqlalchemy.orm import Session
 
 from wardbook.models import Account, Asset, Case, Country
-from wardbook.records import RecordError
+from wardbook.records import MAX_ERROR_NAME, RecordError
 
 MAX_RECORDS = 2000
 MAX_RESULT_BYTES = 1024 * 1024
@@ -94,12 +94,12 @@ def _syntax_error(text, error):
     if tail.startswith("("):
         words = re.findall(r"\w+", text[:pos])
         if words and words[-1].lower() not in ("select", "where", "and"):
-            return _malformed(f"Unsupported function {words[-1][:60]}.")
+            return _malformed(f"Unsupported function {words[-1][:MAX_ERROR_NAME]}.")
         return _malformed("Parentheses are not supported.")
     if tail.startswith("'"):
         return _malformed("Check the quoted string.")
     part = re.match(r"\w+|.", tail)[0]
-    return _malformed(f"Unsupported query part: {part[:60]}.")
+    return _malformed(f"Unsupported query part: {part[:MAX_ERROR_NAME]}.")
 
 
 def _parse(text):
@@ -116,7 +116,7 @@ def _parse(text):
     except UnexpectedInput as error:
         raise _syntax_error(text, error) from None
     if source.lower() not in _OBJECTS:
-        raise _malformed(f"Unsupported object {source[:60]}.")
+        raise _malformed(f"Unsupported object {source[:MAX_ERROR_NAME]}.")
     return (
         _OBJECTS[source.lower()],
         fields.children,
@@ -151,7 +151,7 @@ def _fields(model):
 def _lookup(fields, field):
     """Resolve selections, filters and sorts against the same allowlist."""
     if field.lower() not in fields:
-        field = field[:60]
+        field = field[:MAX_ERROR_NAME]
         raise RecordError("INVALID_FIELD", f"Cannot read field {field}.", [field])
     return fields[field.lower()]
 
@@ -186,7 +186,13 @@ def _value(name, kind, token):
             return datetime.fromisoformat(token).astimezone(UTC).replace(tzinfo=None)
     except ValueError, OverflowError:
         pass
-    raise RecordError("INVALID_FIELD", f"Invalid value for {name}.", [name])
+    expected = {
+        str: "text in quotes, such as 'Cairo'",
+        date: "a date without quotes, such as 2030-02-01",
+        datetime: "a date and time without quotes, such as 2030-02-01T12:00:00Z",
+        bool: "true or false without quotes",
+    }
+    raise RecordError("INVALID_FIELD", f"Use {expected[kind]} for {name}.", [name])
 
 
 def _comparable(column):

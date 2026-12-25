@@ -264,6 +264,7 @@ def test_script(engineer):
     assert "<script>" not in page.text + engineer.get("/tickets").text
     assert facts(page)["Summary"] == script
     assert facts(page)["Language"] == "xyz"
+    assert '<dd><bdi dir="auto">xyz</bdi></dd>' in body(page)
     assert facts(page)["Type"] == "Unknown"
     chat = re.search("<details>(.*?)</details>", page.text, re.DOTALL)[1]
     assert script in visible(chat)
@@ -393,3 +394,93 @@ def test_invalid_choice(engineer, field):
     assert "<invalid>" in visible(edit_form(result))
     assert "One\n\nTwo</textarea>" in edit_form(result)
     assert body(engineer.get(BEIRUT)) == body(page)
+
+
+@pytest.mark.parametrize("target", ["ticket", "customer", "product"])
+def test_refusal_keeps_checked_revision(engineer, monkeypatch, target):
+    """Commit a colleague's edit immediately after the refused save releases its lock."""
+    from wardbook.models import Account
+    from wardbook.records import change_version, update_case
+    from wardbook.web import find_ticket
+
+    sessions = engineer.app.state.sessions
+    branch = profile_link(engineer.get(BEIRUT))
+    if target == "ticket":
+        path = BEIRUT
+        data = edit(engineer.get(path), "Closed", "Question")
+        correction = {"Resolution__c": "My fix"}
+    elif target == "customer":
+        path = branch + "/edit"
+        data = {
+            "Name": "Harborlight Clinic",
+            "Site": "Beirut",
+            "BillingCountry": "Lebanon",
+            "ContractEndDate__c": "bad date",
+        }
+        correction = {"ContractEndDate__c": "2030-01-01"}
+    else:
+        path = branch
+        data = {"action": "change", "Product__c": "PACS", "Version__c": "bad version"}
+        correction = {"Version__c": "5.0"}
+
+    def revisions(page):
+        """Collect every revision actually offered to the browser."""
+        return set(re.findall('name="revision" value="([^"]+)"', page.text))
+
+    (checked,) = revisions(engineer.get(path))
+    data["revision"] = checked
+    rollback = sessions.class_.rollback
+
+    def rollback_then_save(session):
+        """Use another database transaction before rendering resumes."""
+        rollback(session)
+        with sessions.begin() as db:
+            if target == "ticket":
+                update_case(
+                    db,
+                    find_ticket(db, "00001001"),
+                    "In progress",
+                    "Problem",
+                    "Colleague",
+                )
+            else:
+                account = db.get(Account, branch.split("/")[-1])
+                change_version(db, account.assets[0], "6.0")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sessions.class_, "rollback", rollback_then_save)
+        refused = engineer.post(path, data=data)
+    assert refused.status_code == 422
+    current = engineer.get(path)
+    assert revisions(current) and checked not in revisions(current)
+    assert revisions(refused) == {checked}
+    retry = engineer.post(path, data={**data, **correction})
+    assert retry.status_code == 409 and "changed" in visible(retry.text)
+    assert revisions(engineer.get(path)) == revisions(current)
+
+
+@pytest.mark.parametrize("profile", [False, True])
+def test_ticket_list_columns(engineer, profile):
+    """Inspect every ticket SELECT, including any lazy loads while rendering."""
+    from sqlalchemy import event
+
+    path = profile_link(engineer.get(BEIRUT)) if profile else "/tickets"
+    statements = []
+    with engineer.app.state.sessions() as db:
+        engine = db.get_bind()
+
+    def capture(conn, cursor, statement, parameters, context, many):
+        """Keep the selected columns only."""
+        if 'FROM "Case"' in statement:
+            statements.append(statement.split("FROM")[0])
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        assert BEIRUT in dict(rows(engineer.get(path)))
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    (columns,) = statements
+    expected = ["CaseNumber", "Subject", "Status"]
+    if not profile:
+        expected.extend(["Name", "Site"])
+    assert re.findall(r'\."([^"]+)"', columns) == expected

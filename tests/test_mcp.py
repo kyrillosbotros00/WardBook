@@ -145,10 +145,11 @@ async def saved(client, args, result):
     body = args["body"]
     (row,) = await read(
         client,
-        "SELECT Id,CaseNumber,AccountId,Subject,Product__c "
+        "SELECT Id,CaseNumber,AccountId,Subject,Product__c,Status "
         f"FROM Case WHERE EscalationKey__c='{body['EscalationKey__c']}'",
     )
     assert row["Id"] == data["id"]
+    assert row["Status"] == "Open"
     for name in ("AccountId", "Product__c", "Subject"):
         assert row[name] == body[name]
     assert row["CaseNumber"].isdigit()
@@ -169,6 +170,8 @@ async def test_tools(demo):
         for tool in listing.tools:
             assert tool.description
             schema = tool.input_schema
+            assert schema["type"] == "object"
+            assert schema["additionalProperties"] is False
             fields = expected.pop(tool.name)
             assert set(schema["required"]) == fields.keys()
             assert {k: v["type"] for k, v in schema["properties"].items()} == fields
@@ -179,6 +182,7 @@ async def test_demo_reads(demo):
     """Check all demo branches and only Cairo's installed versions."""
     async with demo.connect() as client:
         rows = await read(client, "SELECT Name, Site FROM Account")
+        assert len(rows) == len({(r["Name"], r["Site"]) for r in rows})
         assert {(r["Name"], r["Site"]) for r in rows} >= {
             ("Acacia Plains Hospital", "Main"),
             ("Cedarfall General", "Main"),
@@ -197,6 +201,13 @@ async def test_demo_reads(demo):
             ("PACS", "5.0.3.1123"),
             ("RIS", "5.1.0.96"),
         ]
+
+
+@asynccontextmanager
+async def bounded_http(**options):
+    """Limit total time even when the server keeps sending small chunks."""
+    async with asyncio.timeout(30), httpx2.AsyncClient(**options) as http:
+        yield http
 
 
 async def login(http, demo, username):
@@ -218,7 +229,7 @@ async def test_open_and_route(demo):
         args = await ticket(client)
         number = await saved(client, args, await client.call_tool(CREATE, args))
     for user, visible in [("pacs2", True), ("ris3", False)]:
-        async with httpx2.AsyncClient(base_url=demo.url, timeout=10) as http:
+        async with bounded_http(base_url=demo.url, timeout=10) as http:
             page = await login(http, demo, user)
             assert (f'href="/tickets/{number}"' in page) is visible
             assert (args["body"]["Subject"] in page) is visible
@@ -241,6 +252,10 @@ async def test_duplicate(demo, parallel):
         for retry in retries:
             failure(retry, "DUPLICATE_VALUE", ["EscalationKey__c"])
         await saved(client, args, first)
+        (only,) = await read(
+            client, f"SELECT Id FROM Case WHERE Subject='{args['body']['Subject']}'"
+        )
+        assert only["Id"] == first.structured_content["id"]
 
 
 async def test_permissions(demo):
@@ -258,6 +273,9 @@ async def test_permissions(demo):
             )
         key = args["body"]["EscalationKey__c"]
         assert not await read(
+            client, f"SELECT Id FROM Case WHERE Subject='{args['body']['Subject']}'"
+        )
+        assert not await read(
             client, f"SELECT Id FROM Case WHERE EscalationKey__c='{key}'"
         )
 
@@ -265,13 +283,14 @@ async def test_permissions(demo):
 async def test_bearer(demo):
     """Reject missing, incorrect, malformed and repeated credentials."""
     good = ("Authorization", f"Bearer {demo.token}")
-    async with httpx2.AsyncClient(base_url=demo.url) as http:
+    async with bounded_http(base_url=demo.url) as http:
         for headers in [
             [],
             [("Authorization", f"Bearer {secrets.token_urlsafe(32)}")],
             [("Authorization", f"Basic {demo.token}")],
             [good, good],
         ]:
+            assert (await http.get(PATH, headers=headers)).status_code == 401
             for method in ("initialize", "tools/list", "tools/call"):
                 r = await http.post(
                     PATH,
@@ -285,19 +304,30 @@ async def test_bearer(demo):
 
 async def test_hosts(demo):
     """Accept the container address and reject foreign hosts and origins."""
-    async with demo.connect(Host="wardbook:8001") as client:
+    defaults = ["localhost", "127.0.0.1", "wardbook"]
+    configured = EXTERNAL and os.getenv("WARDBOOK_HOSTS")
+    names = [h.strip() for h in configured.split(",")] if configured else defaults
+    primary = f"{names[-1]}:8001"
+    async with demo.connect(Host=primary) as client:
         assert len((await client.list_tools()).tools) == 2
-    for host in ("localhost", "wardbook", "127.0.0.1:4321"):
+    for host in [*names, *(f"{h}:4321" for h in names)]:
         async with demo.connect(Host=host, Origin=f"http://{host}") as client:
             assert len((await client.list_tools()).tools) == 2
-    async with httpx2.AsyncClient(
+    async with bounded_http(
         base_url=demo.url, headers={"Authorization": f"Bearer {demo.token}"}
     ) as http:
+        for host in set(defaults) - set(names):
+            response = await http.post(PATH, headers={"Host": host}, json={})
+            assert response.status_code == 421
+        if names[0] != names[-1]:
+            headers = {"Host": primary, "Origin": f"http://{names[0]}:8001"}
+            assert (await http.post(PATH, headers=headers, json={})).status_code == 403
         for headers, status in [
             ({"Host": "other.example"}, 421),
-            ({"Host": "wardbook:*"}, 421),
+            ({"Host": "other.example.test"}, 421),
+            ({"Host": f"{names[-1]}:*"}, 421),
             ({"Origin": "https://other.example"}, 403),
-            ({"Host": "wardbook:8001", "Origin": "http://localhost:8001"}, 403),
+            ({"Host": primary, "Origin": f"http://{names[0]}:8002"}, 403),
         ]:
             assert (
                 await http.post(PATH, headers=headers, json={})
@@ -306,10 +336,10 @@ async def test_hosts(demo):
 
 async def test_exact_path_and_separate_credentials(demo):
     """Keep cookies, tokens and form protections on their own side."""
-    async with httpx2.AsyncClient(base_url=demo.url) as http:
+    async with bounded_http(base_url=demo.url) as http:
         await login(http, demo, "pacs2")
         assert (await http.post(PATH, json={})).status_code == 401
-    async with httpx2.AsyncClient(
+    async with bounded_http(
         base_url=demo.url, headers={"Authorization": f"Bearer {demo.token}"}
     ) as http:
         for path in (
@@ -368,7 +398,7 @@ async def test_rotation(demo):
         assert len((await client.list_tools()).tools) == 2
         with demo.sessions.begin() as db:
             fresh = new_token(db, "live-chat")
-        async with httpx2.AsyncClient(
+        async with bounded_http(
             base_url=demo.url, headers={"Authorization": f"Bearer {old}"}
         ) as http:
             for method in ("tools/list", "tools/call"):
@@ -423,7 +453,7 @@ async def test_auth_database_failure(demo, monkeypatch):
         raise SQLAlchemyError()
 
     monkeypatch.setattr("wardbook.mcp_server.check_token", unavailable)
-    async with httpx2.AsyncClient(base_url=demo.url) as http:
+    async with bounded_http(base_url=demo.url) as http:
         response = await http.post(
             PATH, headers={"Authorization": f"Bearer {demo.token}"}
         )
@@ -523,7 +553,7 @@ async def test_request_limit(demo):
         yield data[:-1]
         yield data[-1:]
 
-    async with httpx2.AsyncClient(base_url=demo.url, timeout=10) as http:
+    async with bounded_http(base_url=demo.url, timeout=10) as http:
         assert (await http.post(PATH, content=data)).status_code == 401
         for content in (data, chunks()):
             response = await http.post(
@@ -582,7 +612,7 @@ async def test_no_body_before_auth(demo):
 
 async def test_stateless(demo):
     """Even a legacy handshake needs no server-side session."""
-    async with httpx2.AsyncClient(
+    async with bounded_http(
         base_url=demo.url,
         headers={
             "Authorization": f"Bearer {demo.token}",
@@ -606,6 +636,20 @@ async def test_stateless(demo):
         assert "mcp-session-id" not in response.headers
 
 
+async def test_legacy_client(demo):
+    """Use the handshake protocol through a complete create and read."""
+    async with (
+        asyncio.timeout(30),
+        httpx2.AsyncClient(headers={"Authorization": f"Bearer {demo.token}"}) as http,
+        Client(
+            streamable_http_client(demo.url + PATH, http_client=http), mode="legacy"
+        ) as client,
+    ):
+        assert client.protocol_version == "2025-11-25"
+        args = await ticket(client)
+        await saved(client, args, await client.call_tool(CREATE, args))
+
+
 @local
 async def test_database_workers(demo, monkeypatch):
     """Hold all worker permits, then serve a staff request while another call queues."""
@@ -613,6 +657,14 @@ async def test_database_workers(demo, monkeypatch):
 
     from wardbook import mcp_server
 
+    execute = mcp_server.Endpoint.execute
+
+    def check_capacity(endpoint, name, args):
+        """Check the capacity even when the fifth request arrives late."""
+        assert endpoint.slots.total_tokens == 4
+        return execute(endpoint, name, args)
+
+    monkeypatch.setattr(mcp_server.Endpoint, "execute", check_capacity)
     original = mcp_server.run_query
     entered = asyncio.Queue()
     loop = asyncio.get_running_loop()
@@ -648,7 +700,7 @@ async def test_custom_hosts(demo):
     for host in ("service.example:1234", "internal"):
         async with demo.connect(Host=host) as client:
             assert len((await client.list_tools()).tools) == 2
-    async with httpx2.AsyncClient(
+    async with bounded_http(
         base_url=demo.url, headers={"Authorization": f"Bearer {demo.token}"}
     ) as http:
         for host in ("localhost", "127.0.0.1", "wardbook:8001"):

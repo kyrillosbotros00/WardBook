@@ -45,6 +45,7 @@ Three objects, with Salesforce's own names. Names ending in `__c` are fields we 
 | Zone | `Zone__c` | Worked out from the country. Nobody types it |
 | Service contract | `ContractEndDate__c` | Required. The page shows **Active** up to and including this date, and **Expired** after it |
 | | `ContractActive__c` | Yes or no, worked out from the date. This is what the agents read |
+| Concurrent users | `ConcurrentUsers__c` | Optional. How many people can use the products at this branch at the same time. A whole number from 1 to 1,000,000, typed by staff. Empty means unknown. WardBook doesn't count users or limit them |
 
 A customer with three branches has three profiles, because each branch can run different versions and can be in a different zone.
 
@@ -128,7 +129,7 @@ The agents fill in everything on a ticket except the number, the status and the 
 |---|---|
 | Sign in | Username and password |
 | Customers | Search by customer, branch or country, or add a new profile |
-| Customer profile | Edit the names, the country, the contract, the products and versions. See the branch's tickets |
+| Customer profile | Edit the names, the country, the contract, the concurrent users, the products and versions. See the branch's tickets |
 | Tickets | Opens on your own team's tickets. Filter by product, zone and status to see any other team's |
 | Ticket | Read the summary and chat, change the status, correct the type, write the resolution |
 
@@ -137,6 +138,7 @@ The agents fill in everything on a ticket except the number, the status and the 
  ------------------------------------------------------------------
  Country            Egypt (Zone 2)
  Service contract   ACTIVE until 31 Dec 2027
+ Concurrent users   120
  Products           PACS   5.0.3.1123              [Edit] [Remove]
                     RIS    5.1.0.96                [Edit] [Remove]
                     [+ Add product]
@@ -260,15 +262,15 @@ wardbook/
 
 Invented hospitals. Each profile tests a different path in the agents.
 
-| Customer | Branch | Country | Zone | Products and versions | Contract | Path it tests |
-|---|---|---|---|---|---|---|
-| Nile Crest Hospital | Cairo | Egypt | 2 | PACS 5.0.3.1123, RIS 5.1.0.96 | Active | Normal answer, in Arabic |
-| Nile Crest Hospital | Dubai | United Arab Emirates | 3 | PACS 4.2.7.880, RIS 4.1.2.310 | Active | Same customer in another zone, older versions, upgrade question |
-| Clinique Beaulac | Main | France | 2 | RIS 5.1.0.96 | Active | French |
-| Cedarfall General | Main | United States | 1 | PACS, RIS and ERP | Active | All three experts |
-| Harborlight Clinic | Beirut | Lebanon | 2 | PACS, version empty | Active | A Levant country. The agents must ask for the version |
-| Acacia Plains Hospital | Main | Kenya | 2 | PACS 3.8.9.200 | Active | No manual for this version, so a ticket |
-| Old Quay Radiology | Perth | Australia | 3 | PACS 5.0.1.900 | **Expired** | Contract no longer active |
+| Customer | Branch | Country | Zone | Products and versions | Contract | Concurrent users | Path it tests |
+|---|---|---|---|---|---|---|---|
+| Nile Crest Hospital | Cairo | Egypt | 2 | PACS 5.0.3.1123, RIS 5.1.0.96 | Active | 120 | Normal answer, in Arabic |
+| Nile Crest Hospital | Dubai | United Arab Emirates | 3 | PACS 4.2.7.880, RIS 4.1.2.310 | Active | 45 | Same customer in another zone, older versions, upgrade question |
+| Clinique Beaulac | Main | France | 2 | RIS 5.1.0.96 | Active | 30 | French |
+| Cedarfall General | Main | United States | 1 | PACS, RIS and ERP | Active | 80 | All three experts |
+| Harborlight Clinic | Beirut | Lebanon | 2 | PACS, version empty | Active | unknown | A Levant country. The agents must ask for the version |
+| Acacia Plains Hospital | Main | Kenya | 2 | PACS 3.8.9.200 | Active | 12 | No manual for this version, so a ticket |
+| Old Quay Radiology | Perth | Australia | 3 | PACS 5.0.1.900 | **Expired** | 15 | Contract no longer active |
 
 The versions are placeholders until we know which manuals you have.
 
@@ -292,6 +294,7 @@ The detailed tasks for each step are in [01-wardbook-tasks.md](01-wardbook-tasks
 | Choice | Instead of | Why |
 |---|---|---|
 | Staff enter the contract's end date | An Active switch set by hand | Nobody has to remember to switch it off |
+| One number of concurrent users per branch | One per product | The owner asked for one number per profile, on 25 December 2026 |
 | One contract date per branch | One per customer, or one per product | It sits with the rest of the profile. For a customer-wide contract, enter the same date on each branch |
 | Copy Salesforce's tool names | Our own tool names, or a free Salesforce org | Our own names would tie the agents to WardBook. A real org would not be your own product |
 | 2 tools | All 11 Salesforce tools | Nothing needs more yet. Others can be added later under the same names |

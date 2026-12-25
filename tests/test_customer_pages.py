@@ -22,7 +22,7 @@ BROWSER = {"Origin": "http://testserver"}
 def login(client, password):
     """Start a real staff session."""
     response = client.post("/sign-in", data={"username": "pacs2", "password": password})
-    assert response.url.path == "/customers"
+    assert response.url.path == "/tickets"
     return response.history[0]
 
 
@@ -66,7 +66,7 @@ def staff(tmp_path):
 
 @pytest.fixture
 def editor(staff):
-    """Sign in to the empty customer list."""
+    """Sign in without demo records."""
     client, password = staff
     login(client, password)
     return client

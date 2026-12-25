@@ -1,4 +1,4 @@
-"""Staff sign-in and customer pages."""
+"""Staff sign-in, customer and ticket pages."""
 
 import json
 import logging
@@ -26,7 +26,7 @@ from starlette.middleware.exceptions import ExceptionMiddleware
 
 from wardbook import records
 from wardbook.access import PRODUCTS, check_password
-from wardbook.models import Account, Country, Staff, open_database
+from wardbook.models import Account, Case, Country, Staff, open_database
 
 HERE = Path(__file__).parent
 templates = Jinja2Templates(directory=HERE / "templates")
@@ -248,7 +248,7 @@ async def authenticate(request: Request, form: Form):
     state.logins = {key: entry for key, entry in state.logins.items() if entry[1] > now}
     nonce = secrets.token_urlsafe()
     state.logins[sha256(nonce.encode()).digest()] = (staff.username, now + LIFETIME)
-    response = RedirectResponse("/customers", 303)
+    response = RedirectResponse("/tickets", 303)
     response.set_cookie(
         "session",
         state.signer.dumps(nonce),
@@ -269,8 +269,8 @@ async def sign_out(request: Request):
 
 @pages.get("/")
 def home():
-    """Open the customer list."""
-    return RedirectResponse("/customers", 303)
+    """Open the ticket list."""
+    return RedirectResponse("/tickets", 303)
 
 
 @pages.get("/customers")
@@ -290,10 +290,19 @@ def customers(request: Request, q: str = ""):
         return render(request, "customers", customers=matches, q=q)
 
 
-def revision(account):
+def revision(record):
+    """Fingerprint the editable fields of the displayed record."""
+    if isinstance(record, Case):
+        values = [record.Id, record.Status, record.Type, record.Resolution__c]
+    else:
+        values = profile_values(record)
+    return sha256(json.dumps(values).encode()).hexdigest()
+
+
+def profile_values(account):
     """Fingerprint the branch and installation identities as displayed."""
     products = sorted((a.Id, a.Product__c, a.Version__c) for a in account.assets)
-    values = [
+    return [
         account.Id,
         account.Name,
         account.Site,
@@ -301,7 +310,6 @@ def revision(account):
         account.ContractEndDate__c.isoformat(),
         products,
     ]
-    return sha256(json.dumps(values).encode()).hexdigest()
 
 
 def customer_form(request, db, account=None, form=None, status=200, error=None):
@@ -331,6 +339,11 @@ def profile(request, db, account, form=None, status=200, error=None):
         status,
         account=account,
         installed=installed,
+        cases=db.scalars(
+            select(Case)
+            .where(Case.AccountId == account.Id)
+            .order_by(Case.CreatedDate.desc(), Case.CaseNumber.desc())
+        ).all(),
         available=available,
         revision=revision(account),
         form=form if status == 422 else {},
@@ -379,7 +392,15 @@ def save_product(db, account, form):
 
 
 def not_found(request):
-    """Explain how to recover from a missing profile."""
+    """Explain how to recover from a missing record."""
+    if request.scope["path"].startswith("/tickets/"):
+        return render(
+            request,
+            "error",
+            404,
+            title="Not found",
+            error="Check the number or return to Tickets.",
+        )
     return render(
         request,
         "error",
@@ -389,29 +410,34 @@ def not_found(request):
     )
 
 
-def submit(request, account_id, form, save, show):
+def submit(request, identifier, form, save, show, *, ticket=False):
     """Check the displayed revision under the same write lock as the save."""
     with request.app.state.sessions() as db:
         db.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        account = db.get(Account, account_id) if account_id else None
-        if account_id and not account:
+        if ticket:
+            record = find_ticket(db, identifier)
+            label = "ticket"
+        else:
+            record = db.get(Account, identifier) if identifier else None
+            label = "profile"
+        if identifier and not record:
             return not_found(request)
-        if account and revision(account) != form.get("revision"):
+        if record and revision(record) != form.get("revision"):
             return show(
                 request,
                 db,
-                account,
+                record,
                 form,
                 409,
-                "This profile changed. Review the latest profile before saving again.",
+                f"This {label} changed. Review the latest {label} before saving again.",
             )
         try:
-            saved = save(db, account, form)
+            saved = save(db, record, form)
         except records.RecordError as error:
             db.rollback()
             status = 409 if error.code == "DUPLICATE_VALUE" else 422
-            return show(request, db, account, form, status, error.message)
-        path = "/customers/" + saved.Id
+            return show(request, db, record, form, status, error.message)
+        path = "/tickets/" + saved.CaseNumber if ticket else "/customers/" + saved.Id
         db.commit()
         return RedirectResponse(path, 303)
 
@@ -453,3 +479,100 @@ def detail(request: Request, account_id: str):
 def products(request: Request, account_id: str, form: Form):
     """Apply a product form and reopen the branch."""
     return submit(request, account_id, form, save_product, profile)
+
+
+@pages.get("/tickets")
+def tickets(request: Request):
+    """Default omitted filters to the signed-in team, keeping All explicit."""
+    staff = request.state.staff
+    filters = {
+        "product": ("All", *PRODUCTS),
+        "zone": ("All", *records.CASE_CHOICES["Zone__c"]),
+        "status": ("All", *records.CASE_CHOICES["Status"]),
+    }
+    selected = {}
+    for field, choices in filters.items():
+        default = getattr(staff, field, None) or "All"
+        values = request.query_params.getlist(field) or [default]
+        if len(values) != 1 or values[0] not in choices:
+            return render(
+                request,
+                "error",
+                422,
+                title="Invalid filter",
+                error=f"Choose a {field} from the filters on Tickets.",
+            )
+        selected[field] = values[0]
+    with request.app.state.sessions() as db:
+        criteria = {k: v for k, v in selected.items() if v != "All"}
+        return render(
+            request,
+            "tickets",
+            filters=filters,
+            selected=selected,
+            cases=records.list_cases(db, **criteria),
+        )
+
+
+LANGUAGES = {
+    "ar": "Arabic",
+    "en": "English",
+    "fr": "French",
+    "es": "Spanish",
+    "de": "German",
+    "it": "Italian",
+    "pt": "Portuguese",
+    "tr": "Turkish",
+    "zh": "Chinese",
+    "ja": "Japanese",
+    "hi": "Hindi",
+    "ru": "Russian",
+}
+
+
+def find_ticket(db, number):
+    """Look up the displayed number, including leading zeroes."""
+    return db.scalar(select(Case).where(Case.CaseNumber == number))
+
+
+def ticket_page(request, db, case, form=None, status=200, error=None):
+    """Show the reported version alongside live branch details."""
+    code = (case.Language__c or "").strip()
+    return render(
+        request,
+        "ticket",
+        status,
+        case=case,
+        account=case.account,
+        revision=revision(case),
+        choices=records.CASE_CHOICES,
+        values=case if form is None else form,
+        conflict=status == 409,
+        error=error,
+        language=LANGUAGES.get(code.lower().split("-")[0], code or "Unknown"),
+    )
+
+
+@pages.get("/tickets/{number}")
+def ticket(request: Request, number: str):
+    """Open a ticket by number."""
+    with request.app.state.sessions() as db:
+        case = find_ticket(db, number)
+        return ticket_page(request, db, case) if case else not_found(request)
+
+
+def save_ticket(db, case, form):
+    """Pass only the three staff fields to the ticket rules."""
+    return records.update_case(
+        db,
+        case,
+        form.get("Status"),
+        form.get("Type") or None,
+        form.get("Resolution__c"),
+    )
+
+
+@pages.post("/tickets/{number}")
+def update_ticket(request: Request, number: str, form: Form):
+    """Save a reviewed ticket revision."""
+    return submit(request, number, form, save_ticket, ticket_page, ticket=True)

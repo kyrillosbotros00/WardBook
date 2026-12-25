@@ -437,9 +437,9 @@ Built before task 9.
 | Open a database that was made before this task, twice | It opens, every record is still there, and the field is empty |
 | Look at the form and the profile at 390 and 1280 pixels wide | The field fits and can be read |
 
-- [ ] Write the tests and see them fail
-- [ ] Add the field to the table, the rules, the pages, the query reader and the demo data
-- [ ] See the tests pass, then commit "feat: concurrent users"
+- [x] Write the tests and see them fail
+- [x] Add the field to the table, the rules, the pages, the query reader and the demo data
+- [x] See the tests pass, then commit "feat: concurrent users"
 
 ---
 

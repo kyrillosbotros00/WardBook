@@ -139,6 +139,7 @@ def test_users_layout(profile_page, width):
     else:
         label = page.locator("label").filter(has_text="Concurrent users")
         value = page.get_by_label("Concurrent users")
+        assert "digits only" in label.inner_text().lower()
         assert value.is_visible()
         assert value.input_value() == "1000000"
         assert value.get_attribute("inputmode") == "numeric"

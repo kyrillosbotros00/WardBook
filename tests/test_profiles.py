@@ -453,7 +453,16 @@ def test_interrupted_save_preserves_caller_transaction(saved_asset):
 
 @pytest.mark.parametrize(
     "value, expected",
-    [(1, 1), (1000000, 1000000), (" 025 ", 25), (" ", None), (None, None)],
+    [
+        (1, 1),
+        (1000000, 1000000),
+        (" 025 ", 25),
+        ("0000025", 25),
+        ("00000025", 25),
+        pytest.param("0" * 5000 + "25", 25, id="padded"),
+        (" ", None),
+        (None, None),
+    ],
 )
 def test_concurrent_users(session, fields, value, expected):
     """Read normalized form text and direct integer inputs back from SQLite."""
@@ -475,6 +484,7 @@ def test_concurrent_users(session, fields, value, expected):
         "٢٥",
         1000001,
         "1,000",
+        pytest.param("0" * 5000, id="zeros"),
         pytest.param("9" * 5000, id="long"),
     ],
 )

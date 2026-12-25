@@ -1,0 +1,15 @@
+**
+!pyproject.toml
+!uv.lock
+!README.md
+!src/wardbook/__init__.py
+!src/wardbook/access.py
+!src/wardbook/mcp_server.py
+!src/wardbook/models.py
+!src/wardbook/query.py
+!src/wardbook/records.py
+!src/wardbook/setup.py
+!src/wardbook/web.py
+!src/wardbook/countries.csv
+!src/wardbook/static/style.css
+!src/wardbook/templates/*.html

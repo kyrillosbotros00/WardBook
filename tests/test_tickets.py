@@ -26,11 +26,14 @@ def ticket(cairo):
     return {"AccountId": cairo.Id, "Product__c": "PACS", "Subject": "Missing images"}
 
 
-def check_error(error, code, field):
+def check_error(error, code, field, message=None):
     """Check both the staff message and the agent response."""
     assert error.code == code
     assert error.fields == [field]
-    assert field in error.message
+    if message is None:
+        assert field in error.message
+    else:
+        assert error.message == message
 
 
 def test_first_two_numbers_and_status(session, ticket):
@@ -290,7 +293,8 @@ def test_invalid_staff_field(session, ticket, status, kind, resolution, field):
     session.commit()
     with pytest.raises(RecordError) as error:
         update_case(session, case, status, kind, resolution)
-    check_error(error.value, "INVALID_FIELD", field)
+    message = "Enter text for Resolution." if field == "Resolution__c" else None
+    check_error(error.value, "INVALID_FIELD", field, message)
     assert not session.in_transaction()
 
 
@@ -300,7 +304,12 @@ def test_close_needs_resolution(session, ticket, resolution):
     case = create_case(session, ticket)
     with pytest.raises(RecordError) as error:
         update_case(session, case, "Closed", "Problem", resolution)
-    check_error(error.value, "REQUIRED_FIELD_MISSING", "Resolution__c")
+    check_error(
+        error.value,
+        "REQUIRED_FIELD_MISSING",
+        "Resolution__c",
+        "Enter Resolution before closing the ticket.",
+    )
     session.refresh(case)
     assert (case.Status, case.Type) == ("Open", None)
 
@@ -358,7 +367,12 @@ def test_concurrent_close_and_clear(sessions, saved_case, close_first):
         first.commit()
         with pytest.raises(RecordError) as error:
             update_case(second, stale, *(clear if close_first else close))
-        check_error(error.value, "REQUIRED_FIELD_MISSING", "Resolution__c")
+        check_error(
+            error.value,
+            "REQUIRED_FIELD_MISSING",
+            "Resolution__c",
+            "Enter Resolution before closing the ticket.",
+        )
         second.commit()
     with sessions() as session:
         case = session.get(Case, saved_case)
@@ -532,7 +546,12 @@ def test_close_refused_from_in_progress(session, ticket):
     update_case(session, case, "In progress", None, None)
     with pytest.raises(RecordError) as error:
         update_case(session, case, "Closed", None, "")
-    check_error(error.value, "REQUIRED_FIELD_MISSING", "Resolution__c")
+    check_error(
+        error.value,
+        "REQUIRED_FIELD_MISSING",
+        "Resolution__c",
+        "Enter Resolution before closing the ticket.",
+    )
     session.refresh(case)
     assert case.Status == "In progress"
 
@@ -604,7 +623,12 @@ def test_unencodable_resolution_before_database(session, ticket):
     session.commit()
     with pytest.raises(RecordError) as error:
         update_case(session, case, "Closed", None, "a\udfffb")
-    check_error(error.value, "INVALID_FIELD", "Resolution__c")
+    check_error(
+        error.value,
+        "INVALID_FIELD",
+        "Resolution__c",
+        "Resolution contains a character that cannot be saved.",
+    )
     assert not session.in_transaction()
 
 

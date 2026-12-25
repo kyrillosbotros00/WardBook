@@ -205,3 +205,41 @@ def test_back_customer_search(browser_page):
     page.go_back()
     assert "Cairo" in page.locator("li").inner_text()
     assert search.input_value() == "Cairo"
+
+
+@pytest.mark.parametrize("browser_page", ["manager"], indirect=True, scope="function")
+def test_edit_ticket(browser_page):
+    """Use a fresh demo so closing Beirut cannot change another test's list."""
+    page = browser_page
+    resolution = "Explained how to reset the viewer."
+
+    def open_from_list(status):
+        """Follow the visible ticket link and check the saved status on both pages."""
+        page.get_by_role("link", name="Tickets", exact=True).click()
+        page.wait_for_url("**/tickets")
+        row = page.locator("li").filter(has_text="Viewer closes by itself")
+        assert row.locator(".status").inner_text() == status
+        row.get_by_role("link").click()
+        page.wait_for_url("**/tickets/00001001")
+        assert page.locator("main .status").inner_text() == status
+        assert page.get_by_role("radio", name=status).is_checked()
+
+    open_from_list("Open")
+    kind = page.get_by_role("combobox", name="Type")
+    assert kind.input_value() == "Problem"
+    for status in ("In progress", "Closed"):
+        radio = page.get_by_role("radio", name=status)
+        assert radio.is_enabled()
+        radio.check()
+        if status == "In progress":
+            assert kind.get_by_role("option", name="Question").is_enabled()
+            kind.select_option(label="Question")
+        else:
+            page.get_by_label("Resolution").fill(resolution)
+        page.get_by_role("button", name="Save ticket").click()
+        page.locator("main .status").filter(has_text=status).wait_for()
+        open_from_list(status)
+        assert page.locator('dt:text-is("Type") + dd').inner_text() == "Question"
+        assert kind.input_value() == "Question"
+    assert page.locator('dt:text-is("Resolution") + dd').inner_text() == resolution
+    assert page.get_by_label("Resolution").input_value() == resolution

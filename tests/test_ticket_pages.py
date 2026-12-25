@@ -106,6 +106,47 @@ def test_manager(login):
     assert selections(page) == ["All"] * 3
 
 
+def assert_enabled(form):
+    """Catch unavailable controls, including disabled fieldsets and options."""
+    blocked = re.findall(
+        r"<[^>]+\s(?:disabled|readonly|hidden|inert)(?=[\s=>])[^>]*>",
+        form,
+        re.IGNORECASE,
+    )
+    assert not blocked
+
+
+def assert_choices(form, name, choices):
+    """Match the visible labels and submitted values within the named select."""
+    select = re.search(rf'<select name="{name}"[^>]*>(.*?)</select>', form, re.DOTALL)
+    assert select, name
+    options = re.findall(r'<option value="([^"]*)"[^>]*>(.*?)</option>', select[1])
+    assert sorted(options) == sorted((choice, choice) for choice in choices)
+
+
+def test_sign_in_controls(tmp_path):
+    """The sign-in used by all team checks must be possible through the form."""
+    page = TestClient(create_app(tmp_path)).get("/sign-in")
+    form = re.search(r'<form method="post"[^>]*>(.*?)</form>', page.text, re.DOTALL)[1]
+    assert_enabled(form)
+    assert '<input name="username"' in form
+    assert '<input name="password" type="password"' in form
+    assert "<button>Sign in</button>" in form
+
+
+def test_filter_controls(engineer):
+    """All choices must be available before submitting the filter request."""
+    page = engineer.get("/tickets")
+    form = re.search(r'<form class="filters"[^>]*>(.*?)</form>', page.text, re.DOTALL)[
+        1
+    ]
+    assert_enabled(form)
+    assert_choices(form, "product", ["All", "PACS", "RIS", "ERP"])
+    assert_choices(form, "zone", ["All", "Zone 1", "Zone 2", "Zone 3"])
+    assert_choices(form, "status", ["All", "Open", "In progress", "Closed"])
+    assert "<button>Filter tickets</button>" in form
+
+
 def test_filters(engineer):
     """Each filter applies independently, including explicit All."""
     filters = {"product": "RIS", "zone": "Zone 3", "status": "In progress"}
@@ -291,6 +332,21 @@ def edit(page, status="Open", kind="Problem", resolution=""):
         "Type": kind,
         "Resolution__c": resolution,
     }
+
+
+@pytest.mark.parametrize("path", [BEIRUT, DUBAI, MAIN])
+def test_editable_choices(engineer, path):
+    """Every saved status must still allow a correction or reopening."""
+    form = edit_form(engineer.get(path))
+    assert_enabled(form)
+    assert_choices(form, "Type", ["Question", "Problem"])
+    for status in ("Open", "In progress", "Closed"):
+        assert re.search(
+            rf'<input type="radio" name="Status" value="{status}"[^>]*>\s*{status}</label>',
+            form,
+        )
+    assert '<textarea name="Resolution__c"' in form
+    assert "<button>Save ticket</button>" in form
 
 
 def test_controls(engineer):

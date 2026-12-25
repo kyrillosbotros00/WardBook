@@ -14,7 +14,7 @@ from wardbook.web import create_app
 
 @pytest.fixture
 def profile_page(tmp_path, fields, request):
-    """Render the actual Cairo profile and stylesheet in Chrome."""
+    """Render a customer page and its stylesheet in Chrome."""
     password = secrets.token_urlsafe()
     with open_database(tmp_path / "wardbook.db").begin() as db:
         add_staff(db, "pacs2", password, "PACS", "2")
@@ -25,7 +25,9 @@ def profile_page(tmp_path, fields, request):
         create_app(tmp_path), headers={"Origin": "http://testserver"}
     ) as client:
         client.post("/sign-in", data={"username": "pacs2", "password": password})
-        html = client.get(path + getattr(request, "param", "")).text
+        view = getattr(request, "param", "profile")
+        paths = {"profile": path, "edit": path + "/edit", "new": "/customers/new"}
+        html = client.get(paths[view]).text
         css = client.get("/static/style.css").text
     with sync_playwright() as engine:
         browser = engine.chromium.launch(channel="chrome")
@@ -127,21 +129,26 @@ def test_customer_words_stay_whole(profile_page, width):
     assert not split
 
 
-@pytest.mark.parametrize("profile_page", ["", "/edit"], indirect=True)
+@pytest.mark.parametrize(
+    "profile_page, expected",
+    [("profile", None), ("edit", "1000000"), ("new", "")],
+    indirect=["profile_page"],
+)
 @pytest.mark.parametrize("width", [390, 1280])
-def test_users_layout(profile_page, width):
-    """The largest count fits in both views and opens a numeric keyboard."""
+def test_users_layout(profile_page, expected, width):
+    """Check the profile count and both the blank and populated forms."""
     page = profile_page
     page.set_viewport_size({"width": width, "height": 780})
-    if page.locator("dl").count():
+    if expected is None:
         label = page.get_by_text("Concurrent users", exact=True)
         value = page.get_by_text("1,000,000", exact=True)
     else:
         label = page.locator("label").filter(has_text="Concurrent users")
         value = page.get_by_label("Concurrent users")
+        assert label.locator("small").is_visible()
         assert "digits only" in label.inner_text().lower()
         assert value.is_visible()
-        assert value.input_value() == "1000000"
+        assert value.input_value() == expected
         assert value.get_attribute("inputmode") == "numeric"
         assert value.evaluate("el => el.type") == "text"
     for element in (label, value):

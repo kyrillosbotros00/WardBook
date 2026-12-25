@@ -96,8 +96,12 @@ def _syntax_error(text, error):
         if words and words[-1].lower() not in ("select", "where", "and"):
             return _malformed(f"Unsupported function {words[-1][:MAX_ERROR_NAME]}.")
         return _malformed("Parentheses are not supported.")
-    if tail.startswith("'"):
-        return _malformed("Check the quoted string.")
+    if tail.startswith(("'", '"')) or (
+        pos and text[pos - 1] == "'" and re.match(r"\w+(?:\s+\w+)*'", tail)
+    ):
+        return _malformed(
+            r"Use single quotes around text. Write an apostrophe as \', for example 'O\'Neil'."
+        )
     part = re.match(r"\w+|.", tail)[0]
     return _malformed(f"Unsupported query part: {part[:MAX_ERROR_NAME]}.")
 

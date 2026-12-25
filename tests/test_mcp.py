@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import socket
+import sys
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from threading import Thread
@@ -932,3 +933,137 @@ async def test_disconnect_during_create(demo, monkeypatch):
                 f"SELECT Subject,Status FROM Case WHERE EscalationKey__c='{key}'",
             )
             assert row["Subject"] == args["body"]["Subject"] and row["Status"] == "Open"
+
+
+@pytest.mark.parametrize("literal", ['"Cairo"', "'O'Neil'", "'St John's Hospital'"])
+async def test_text_quotes(demo, literal):
+    """Show how to delimit text and escape an apostrophe."""
+    async with demo.connect() as client:
+        query = f"SELECT Id FROM Account WHERE Name={literal}"
+        result = await client.call_tool(QUERY, {"query": query})
+        message = failure(result, "MALFORMED_QUERY", [])
+        assert "single quotes" in message and r"'O\'Neil'" in message
+        await read(client, r"SELECT Id FROM Account WHERE Name='O\'Neil'")
+
+
+async def test_or_after_quote(demo):
+    """Name the unsupported operator even without a separating space."""
+    async with demo.connect() as client:
+        query = "SELECT Id FROM Account WHERE Name='A'OR Site='B'"
+        result = await client.call_tool(QUERY, {"query": query})
+        message = failure(result, "MALFORMED_QUERY", [])
+        assert "OR" in message
+
+
+@asynccontextmanager
+async def unfinished_upload(port, token):
+    """Wait for the server to authenticate and start reading the body."""
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    try:
+        writer.write(
+            (
+                f"POST {PATH} HTTP/1.1\r\nHost: localhost\r\n"
+                f"Authorization: Bearer {token}\r\n"
+                "Content-Length: 10000\r\nExpect: 100-continue\r\n\r\n"
+            ).encode()
+        )
+        await writer.drain()
+        assert (await reader.readuntil(b"\r\n\r\n")).startswith(b"HTTP/1.1 100 ")
+        yield reader, writer
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
+@local
+async def test_upload_deadline(demo, monkeypatch):
+    """An ongoing upload expires even with fresh chunks and releases its slot."""
+    from wardbook import mcp_server
+
+    monkeypatch.setattr(mcp_server, "UPLOAD_SECONDS", 0.5)
+    monkeypatch.setattr(mcp_server, "MAX_REQUESTS", 1)
+    port = int(demo.url.rsplit(":", 1)[1])
+    async with (
+        asyncio.timeout(5),
+        bounded_http(base_url=demo.url) as http,
+        unfinished_upload(port, demo.token) as (reader, writer),
+    ):
+
+        async def trickle():
+            while True:
+                writer.write(b"x")
+                await writer.drain()
+                await asyncio.sleep(0.05)
+
+        async with asyncio.TaskGroup() as group:
+            sending = group.create_task(trickle())
+            assert (await reader.readline()).startswith(b"HTTP/1.1 408 ")
+            sending.cancel()
+        assert (await http.post(PATH)).status_code == 401
+
+
+@local
+async def test_upload_deadline_ends_before_save(demo, monkeypatch):
+    """Work after the final body chunk may outlast the upload budget."""
+    from time import sleep
+
+    from wardbook import mcp_server
+
+    create = mcp_server.create_case
+
+    def slow_save(db, body):
+        case = create(db, body)
+        sleep(0.5)
+        return case
+
+    monkeypatch.setattr(mcp_server, "UPLOAD_SECONDS", 0.2)
+    monkeypatch.setattr(mcp_server, "create_case", slow_save)
+    async with demo.connect() as client:
+        args = await ticket(client)
+        await saved(client, args, await client.call_tool(CREATE, args))
+
+
+@local
+async def test_serve_stops_with_unfinished_upload(tmp_path):
+    """Stop the real CLI server while an authenticated body is still pending."""
+    from wardbook.models import open_database
+
+    with open_database(tmp_path / "wardbook.db").begin() as db:
+        token = new_token(db, "agents")
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        """
+import uvicorn
+from wardbook.setup import main
+
+run = uvicorn.run
+
+def serve_local(app, **options):
+    options.update(host="127.0.0.1", port=0)
+    run(app, **options)
+
+uvicorn.run = serve_local
+main()
+""",
+        "serve",
+        env={
+            **os.environ,
+            "WARDBOOK_DATA": str(tmp_path),
+            "WARDBOOK_HOSTS": "localhost",
+        },
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        async with asyncio.timeout(20):
+            await process.stderr.readuntil(b"Uvicorn running on http://127.0.0.1:")
+            port = int(await process.stderr.readuntil(b" "))
+            async with unfinished_upload(port, token):
+                process.terminate()
+                async with asyncio.timeout(9):
+                    await process.wait()
+                assert b"Application shutdown complete" in await process.stderr.read()
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await asyncio.wait_for(process.wait(), 5)

@@ -1,5 +1,6 @@
 """Stateless Streamable HTTP for the two Salesforce-compatible tools."""
 
+import asyncio
 import json
 import logging
 import os
@@ -28,6 +29,7 @@ PATH = "/platform/mcp/v1/platform/sobject-mutations"
 REQUEST_BYTES = 2 * 1024 * 1024
 DATABASE_CALLS = 4
 MAX_REQUESTS = 64
+UPLOAD_SECONDS = 30
 DEFAULT_HOSTS = "localhost,127.0.0.1,wardbook"
 
 
@@ -209,6 +211,25 @@ class Endpoint:
             return Response(status_code=503)
 
 
+async def handle_upload(scope, receive, send):
+    """Stop the upload clock before the SDK dispatches the completed body."""
+    deadline = asyncio.timeout(UPLOAD_SECONDS)
+
+    async def read_chunk():
+        message = await receive()
+        if not message.get("more_body", False):
+            deadline.reschedule(None)
+        return message
+
+    try:
+        async with deadline:
+            await scope["state"]["mcp_http"](scope, read_chunk, send)
+    except TimeoutError:
+        if not deadline.expired():
+            raise
+        await Response(status_code=408)(scope, receive, send)
+
+
 class Dispatch:
     """Send every path except the exact MCP endpoint through staff middleware."""
 
@@ -229,7 +250,7 @@ class Dispatch:
             return await busy(scope, receive, send)
         self.active += 1
         try:
-            target = await self.endpoint.reject(scope) or scope["state"]["mcp_http"]
+            target = await self.endpoint.reject(scope) or handle_upload
             await target(scope, receive, send)
         finally:
             self.active -= 1

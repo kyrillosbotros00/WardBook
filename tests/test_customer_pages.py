@@ -540,16 +540,27 @@ def test_browser_headers(editor):
             assert rule in headers["content-security-policy"]
 
 
-def test_password_concurrency(editor):
+def test_password_concurrency(staff):
     """Observe real password checks without replacing the verifier."""
+    import asyncio
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
     from wardbook.access import check_password
 
+    client, password = staff
+    app = client.app
+
+    async def bounded_app(scope, receive, send):
+        """Bound HTTP requests so a stalled app cannot block thread cleanup."""
+        async with asyncio.timeout(12 if scope["type"] == "http" else None):
+            await app(scope, receive, send)
+
     active = peak = 0
+    first_started = threading.Event()
     both_started = threading.Event()
     resume = threading.Event()
+    expired = threading.Event()
 
     def observe(frame, event, arg):
         """Count overlapping entries in the real verifier."""
@@ -558,9 +569,12 @@ def test_password_concurrency(editor):
             if event == "call":
                 active += 1
                 peak = max(active, peak)
+                first_started.set()
                 if active == 2:
                     both_started.set()
-                resume.wait()
+                if not resume.wait(10):
+                    expired.set()
+                    resume.set()
             elif event == "return":
                 active -= 1
 
@@ -571,22 +585,25 @@ def test_password_concurrency(editor):
             data={"username": "unknown", "password": secrets.token_urlsafe()},
         ).status_code
 
-    threading.setprofile_all_threads(observe)
-    try:
-        with ThreadPoolExecutor(6) as pool:
-            attempts = [pool.submit(attempt) for _ in range(6)]
-            try:
-                for task in attempts:
-                    task.add_done_callback(lambda _: both_started.set())
-                both_started.wait()
-                assert active == 2
-                assert editor.get("/customers").url.path == "/customers"
-            finally:
-                resume.set()
-            assert all(task.result() == 401 for task in attempts)
-    finally:
-        threading.setprofile_all_threads(None)
-    assert peak == 2
+    with TestClient(bounded_app, headers=BROWSER) as editor:
+        login(editor, password)
+        threading.setprofile_all_threads(observe)
+        try:
+            with ThreadPoolExecutor(6) as pool:
+                try:
+                    attempts = [pool.submit(attempt) for _ in range(6)]
+                    assert first_started.wait(15), "No password check started"
+                    assert both_started.wait(3), "Only one password check started"
+                    assert active == 2, f"{active} password checks ran concurrently"
+                    assert app.state.password_slots.locked(), "More than two slots"
+                    assert editor.get("/customers").url.path == "/customers"
+                    assert not expired.is_set(), "Customer page waited for password checks"
+                finally:
+                    resume.set()
+                assert all(task.result() == 401 for task in attempts)
+        finally:
+            threading.setprofile_all_threads(None)
+        assert peak == 2
 
 
 def test_trusted_https_proxy(staff):

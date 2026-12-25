@@ -4,9 +4,11 @@ WardBook manages customer profiles and support tickets. Staff use the browser. L
 
 A customer can have several branches. Each profile describes one branch and lists its installed products. Each branch can have one version per product. Leave the version blank when it is unknown.
 
+WardBook records one optional concurrent user count per profile and does not enforce it. Enter a whole number from 1 to 1,000,000 using digits only (0–9), or leave it blank if unknown.
+
 Sign-in opens your team’s tickets. The ticket’s product and the branch’s current zone determine the team. Filter by product, zone or status to see other teams. Each profile links to its branch’s tickets. Closing a ticket requires a resolution.
 
-The query reader supports SOQL SELECT on Account, Asset and Case, with AND conditions, one ORDER BY and one LIMIT. Assets and tickets can include account fields such as `Account.Name`.
+The query reader supports SOQL SELECT on Account, Asset and Case, with AND conditions, one ORDER BY and one LIMIT. Assets and tickets can include account fields such as `Account.Name`. Queries return `null` for an empty `ConcurrentUsers__c`.
 
 Run the tests with `uv run pytest` and check style with `uv run ruff check`.
 

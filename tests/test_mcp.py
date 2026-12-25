@@ -773,11 +773,16 @@ async def test_headers_before_token(demo, kind):
 async def test_description_lines(demo):
     """Count line endings just like the transcript and the ticket page."""
     async with demo.connect() as client:
-        text = "x\r\n" * 1999
+        lines = "x\r\n" * 1999
+        text = lines.ljust(32000, "ش")
         args = await ticket(client, Description=text)
-        await saved(client, args, await client.call_tool(CREATE, args))
+        number = await saved(client, args, await client.call_tool(CREATE, args))
+        (row,) = await read(
+            client, f"SELECT Description FROM Case WHERE CaseNumber='{number}'"
+        )
+        assert row["Description"] == text
         for sep in ("\r", "\n", "\r\n"):
-            args = await ticket(client, Description=text + "x" + sep)
+            args = await ticket(client, Description=lines + "x" + sep)
             message = failure(
                 await client.call_tool(CREATE, args), "INVALID_FIELD", ["Description"]
             )

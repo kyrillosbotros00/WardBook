@@ -540,27 +540,33 @@ def test_browser_headers(editor):
             assert rule in headers["content-security-policy"]
 
 
-def test_password_concurrency(staff):
-    """Observe real password checks without replacing the verifier."""
-    import asyncio
+def test_password_concurrency(tmp_path):
+    """Keep a blocked verifier or thread cleanup from hanging pytest."""
+    from multiprocessing import get_context
+
+    process = get_context("spawn").Process(
+        target=_check_password_concurrency, args=(tmp_path,)
+    )
+    process.start()
+    process.join(15)
+    if process.is_alive():
+        process.kill()
+        process.join()
+        pytest.fail("test_password_concurrency timed out after 15 seconds")
+    assert process.exitcode == 0, "Password concurrency check failed"
+
+
+def _check_password_concurrency(folder):
+    """Hold two real checks open while loading the customer page."""
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
     from wardbook.access import check_password
 
-    client, password = staff
-    app = client.app
-
-    async def bounded_app(scope, receive, send):
-        """Bound HTTP requests so a stalled app cannot block thread cleanup."""
-        async with asyncio.timeout(12 if scope["type"] == "http" else None):
-            await app(scope, receive, send)
-
-    active = peak = 0
-    first_started = threading.Event()
+    ready = threading.Barrier(7)
     both_started = threading.Event()
     resume = threading.Event()
-    expired = threading.Event()
+    active = peak = 0
 
     def observe(frame, event, arg):
         """Count overlapping entries in the real verifier."""
@@ -569,40 +575,40 @@ def test_password_concurrency(staff):
             if event == "call":
                 active += 1
                 peak = max(active, peak)
-                first_started.set()
                 if active == 2:
                     both_started.set()
-                if not resume.wait(10):
-                    expired.set()
-                    resume.set()
+                resume.wait()
             elif event == "return":
                 active -= 1
 
     def attempt():
         """Perform a normal unsuccessful login."""
+        ready.wait()
         return editor.post(
             "/sign-in",
             data={"username": "unknown", "password": secrets.token_urlsafe()},
         ).status_code
 
-    with TestClient(bounded_app, headers=BROWSER) as editor:
+    password = secrets.token_urlsafe()
+    with open_database(folder / "wardbook.db").begin() as session:
+        add_staff(session, "pacs2", password, "PACS", "2")
+    with (
+        TestClient(create_app(folder), headers=BROWSER) as editor,
+        ThreadPoolExecutor(6) as pool,
+    ):
         login(editor, password)
         threading.setprofile_all_threads(observe)
+        attempts = [pool.submit(attempt) for _ in range(6)]
         try:
-            with ThreadPoolExecutor(6) as pool:
-                try:
-                    attempts = [pool.submit(attempt) for _ in range(6)]
-                    assert first_started.wait(15), "No password check started"
-                    assert both_started.wait(3), "Only one password check started"
-                    assert active == 2, f"{active} password checks ran concurrently"
-                    assert app.state.password_slots.locked(), "More than two slots"
-                    assert editor.get("/customers").url.path == "/customers"
-                    assert not expired.is_set(), "Customer page waited for password checks"
-                finally:
-                    resume.set()
-                assert all(task.result() == 401 for task in attempts)
+            ready.wait()
+            assert both_started.wait(3), f"Expected two checks, saw {active}"
+            assert active == 2
+            assert editor.app.state.password_slots.locked(), "More than two slots"
+            assert editor.get("/customers", follow_redirects=False).status_code == 200
+            assert active == 2
         finally:
-            threading.setprofile_all_threads(None)
+            resume.set()
+        assert all(task.result() == 401 for task in attempts)
         assert peak == 2
 
 

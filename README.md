@@ -1,6 +1,6 @@
 # WardBook
 
-WardBook manages customer profiles and support tickets. Staff use the browser, and live chat and support agents connect through MCP.
+WardBook manages customer profiles and support tickets. Staff use the browser. MCP access for live chat and support agents is planned.
 
 A customer can have several branches. Each profile describes one branch and lists its installed products. Each branch can have one version per product. Leave the version blank when it is unknown.
 

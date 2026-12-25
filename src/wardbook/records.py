@@ -145,7 +145,7 @@ def remove_asset(session: Session, asset: Asset) -> None:
 
 _READ_ONLY = {"Id", "CaseNumber", "CreatedDate", "Status", "Resolution__c"}
 _TYPES = ("Question", "Problem")
-_CHOICES = {
+CASE_CHOICES = {
     "Zone__c": ("Zone 1", "Zone 2", "Zone 3"),
     "Product__c": ("PACS", "RIS", "ERP"),
     "Type": _TYPES,
@@ -154,22 +154,23 @@ _CHOICES = {
 }
 
 
-def _check_text(field: str, value: str) -> None:
+def _check_text(field: str, value: str, label: str | None = None) -> None:
     """Check a ticket value before passing it to SQLite."""
+    label = label or field
     if not isinstance(value, str):
-        raise RecordError("INVALID_FIELD", f"Enter text for {field}.", [field])
+        raise RecordError("INVALID_FIELD", f"Enter text for {label}.", [field])
     try:
         value.encode("utf-8")
     except UnicodeEncodeError:
         raise RecordError(
             "INVALID_FIELD",
-            f"{field} contains a character that cannot be saved.",
+            f"{label} contains a character that cannot be saved.",
             [field],
         ) from None
-    if field in _CHOICES and value not in _CHOICES[field]:
-        choices = ", ".join(_CHOICES[field])
+    if field in CASE_CHOICES and value not in CASE_CHOICES[field]:
+        choices = ", ".join(CASE_CHOICES[field])
         raise RecordError(
-            "INVALID_FIELD", f"Choose one of these for {field}: {choices}.", [field]
+            "INVALID_FIELD", f"Choose one of these for {label}: {choices}.", [field]
         )
 
 
@@ -237,7 +238,7 @@ def update_case(
     if type is not None:
         _check_text("Type", type)
     if resolution is not None:
-        _check_text("Resolution__c", resolution)
+        _check_text("Resolution__c", resolution, "Resolution")
     if not (resolution or "").strip():
         resolution = None
 
@@ -249,7 +250,7 @@ def update_case(
         if case.Status == "Closed" and not (case.Resolution__c or "").strip():
             raise RecordError(
                 "REQUIRED_FIELD_MISSING",
-                "Enter Resolution__c before closing the ticket.",
+                "Enter Resolution before closing the ticket.",
                 ["Resolution__c"],
             )
     return case

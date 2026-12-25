@@ -1091,3 +1091,14 @@ async def test_concurrent_users(demo):
                 f"WHERE Name = '{name}' AND Site = '{site}'",
             )
             assert [row["ConcurrentUsers__c"] for row in rows] == [expected]
+
+
+async def test_users_numeric_query(demo):
+    """Check numeric filtering and field errors across the MCP boundary."""
+    query = "SELECT ConcurrentUsers__c FROM Account WHERE ConcurrentUsers__c "
+    async with demo.connect() as client:
+        rows = await read(client, query + "> 30 ORDER BY ConcurrentUsers__c DESC")
+        assert [row["ConcurrentUsers__c"] for row in rows] == [120, 80, 45]
+        result = await client.call_tool(QUERY, {"query": query + "= 'many'"})
+        message = failure(result, "INVALID_FIELD", ["ConcurrentUsers__c"])
+        assert "whole number without quotes" in message and "30" in message

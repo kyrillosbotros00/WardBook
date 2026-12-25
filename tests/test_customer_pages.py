@@ -837,3 +837,17 @@ def test_users_conflict(editor, school):
     assert "This profile changed" in result.text
     assert_users_input(result, "25")
     assert_users(editor.get(page.url.path), "40")
+
+
+def test_product_change_blocks_stale_count(editor, school):
+    """A product edit invalidates a count-only submission."""
+    page = editor.post("/customers/new", data=dict(school, ConcurrentUsers__c="25"))
+    path = page.url.path + "/edit"
+    stale = dict(school, revision=revision(editor.get(path)), ConcurrentUsers__c="40")
+    product(editor, page, Product__c="PACS", Version__c="5.0")
+    result = editor.post(path, data=stale)
+    assert result.status_code == 409
+    assert_users_input(result, "40")
+    current = editor.get(page.url.path)
+    assert_users(current, "25")
+    assert_products(current, PACS="5.0")

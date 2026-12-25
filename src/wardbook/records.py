@@ -154,11 +154,38 @@ CASE_CHOICES = {
 }
 
 
+MAX_CHAT_LINES = 2000
+SHORT_TEXT = 255
+CASE_LENGTHS = {
+    "AccountId": 18,
+    "SuppliedName": 80,
+    "SuppliedEmail": 80,
+    "Subject": SHORT_TEXT,
+    "Description": 32_000,
+    "Transcript__c": 131_072,
+    "ProductVersion__c": SHORT_TEXT,
+    "EscalationReason__c": SHORT_TEXT,
+    "EscalationKey__c": SHORT_TEXT,
+    "Language__c": SHORT_TEXT,
+}
+
+
 def _check_text(field: str, value: str, label: str | None = None) -> None:
     """Check a ticket value before passing it to SQLite."""
     label = label or field
     if not isinstance(value, str):
         raise RecordError("INVALID_FIELD", f"Enter text for {label}.", [field])
+    limit = CASE_LENGTHS.get(field)
+    if limit is not None and len(value) > limit:
+        raise RecordError(
+            "INVALID_FIELD", f"{field} allows at most {limit} characters.", [field]
+        )
+    if field == "Transcript__c" and len(re.findall(r"\r\n?|\n", value)) >= MAX_CHAT_LINES:
+        raise RecordError(
+            "INVALID_FIELD",
+            f"{field} allows at most {MAX_CHAT_LINES} lines.",
+            [field],
+        )
     try:
         value.encode("utf-8")
     except UnicodeEncodeError:

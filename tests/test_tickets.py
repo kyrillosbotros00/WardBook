@@ -658,22 +658,37 @@ def test_failed_insert_hides_ticket_values(session, ticket):
     assert all(value not in message for value in values.values())
 
 
+@pytest.mark.parametrize(
+    "field,limit,unit",
+    [
+        ("Subject", 255, "characters"),
+        ("Transcript__c", 131_072, "characters"),
+        ("Transcript__c", 2000, "lines"),
+    ],
+)
+def test_create_case_limits(session, ticket, field, limit, unit):
+    """Direct callers must get the same limits as connected apps."""
+    value = "x" * (limit + 1) if unit == "characters" else "x\n" * limit
+    with pytest.raises(RecordError) as error:
+        create_case(session, ticket | {field: value})
+    check_error(error.value, "INVALID_FIELD", field)
+    assert f"{limit} {unit}" in error.value.message
+
+
 def test_long_agent_text_survives_commit(session, ticket):
-    """Keep long multilingual text intact in every unrestricted agent field."""
-    text = "  مرحبًا 👋\r\nCafé  " * 10_000
-    fields = dict.fromkeys(
-        [
-            "Subject",
-            "SuppliedName",
-            "SuppliedEmail",
-            "Description",
-            "Transcript__c",
-            "EscalationReason__c",
-            "EscalationKey__c",
-            "Language__c",
-        ],
-        text,
-    )
+    """Keep multilingual text unchanged at each field's exact limit."""
+    limits = {
+        "Subject": 255,
+        "SuppliedName": 80,
+        "SuppliedEmail": 80,
+        "Description": 32_000,
+        "Transcript__c": 131_072,
+        "EscalationReason__c": 255,
+        "EscalationKey__c": 255,
+        "Language__c": 255,
+    }
+    text = "  مرحبًا 👋\r\nCafé"
+    fields = {name: text.ljust(size - 2, "é") + "  " for name, size in limits.items()}
     case = create_case(session, ticket | fields)
     session.commit()
     assert {field: getattr(case, field) for field in fields} == fields

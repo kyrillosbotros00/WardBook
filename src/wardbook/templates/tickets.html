@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Tickets{% endblock %}
+{% block content %}
+<div class="heading">
+  <h1>Tickets</h1>
+  {% set staff = request.state.staff %}
+  <span>{% if staff.product %}Your team · {{ staff.product }} · {{ staff.zone }}{% else %}All teams{% endif %}</span>
+</div>
+<form class="filters">
+  {% for field, choices in filters.items() %}
+  <label>{{ field|capitalize }}
+    <select name="{{ field }}">
+      {% for choice in choices %}
+      <option value="{{ choice }}"{% if selected[field] == choice %} selected{% endif %}>{{ choice }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  {% endfor %}
+  <button>Filter tickets</button>
+</form>
+{% if cases %}
+  {% include "ticket_rows.html" %}
+{% else %}
+  <p>No tickets for this team. Try changing the filters.</p>
+{% endif %}
+{% endblock %}

@@ -34,7 +34,7 @@ a, summary, .plain {
   cursor: pointer;
 }
 :focus-visible { outline: 3px solid var(--blue); outline-offset: 3px; }
-button, input, select {
+button, input, select, textarea {
   font: inherit;
   color: inherit;
   background: white;
@@ -43,7 +43,7 @@ button, input, select {
   padding: .5rem;
   min-height: 2.75rem;
 }
-input, select { display: block; margin-top: .25rem; width: 100%; box-sizing: border-box; }
+input, select, textarea { display: block; margin-top: .25rem; width: 100%; box-sizing: border-box; }
 button { padding-inline: 1rem; background: var(--blue); color: white; cursor: pointer; }
 .plain { background: transparent; border: none; padding: 0; }
 .sheet { display: grid; gap: 1rem; max-width: 30rem; grid-template-columns: 100%; }
@@ -82,4 +82,35 @@ details .sheet { background: var(--wash); padding: 1rem; margin-bottom: 1rem; }
   .product strong { grid-column: 2 / -1; }
   .product form:last-child { grid-row: 2; }
   .product summary { grid-column: 2 / 4; grid-row: 2; }
+}
+
+nav [aria-current] { color: var(--ink); text-decoration-thickness: 3px; }
+.filters {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr) auto;
+  align-items: end;
+  gap: 1rem;
+  margin-block: 1.5rem;
+}
+.tickets li { grid-template-columns: 1.4fr 1fr 7rem; }
+dd .tickets li { grid-template-columns: 1fr 7rem; }
+.tickets a { display: grid; grid-template-columns: auto 1fr; gap: 1rem; }
+.status { font-size: 1rem; white-space: nowrap; }
+li .status { justify-self: end; }
+.ticket-heading { border-bottom: 2px solid; padding-bottom: 1rem; }
+.ticket-heading h1 { margin-block: .5rem; }
+.ticket-heading ~ h2 { font-size: 1.25rem; font-weight: 500; }
+.lines { white-space: pre-wrap; }
+.lines > div { min-height: 1lh; }
+fieldset { border: none; margin: 0; padding: 0; min-width: 0; }
+legend { padding: 0; }
+fieldset label { display: inline-flex; align-items: center; gap: .4rem; margin-right: 1rem; }
+input[type=radio] { margin: 0; width: 1.1rem; height: 1.1rem; accent-color: var(--blue); }
+textarea { resize: vertical; }
+@media (max-width: 46rem) {
+  nav { gap: .65rem; }
+  .filters { grid-template-columns: 1fr 1fr; gap: .75rem; }
+  .tickets li, dd .tickets li { grid-template-columns: 1fr auto; }
+  .tickets a { grid-column: 1 / -1; gap: .5rem; }
+  li .status { grid-column: 2; }
 }

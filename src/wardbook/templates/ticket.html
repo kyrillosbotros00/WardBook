@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block title %}Ticket {{ case.CaseNumber }}{% endblock %}
+{% macro lines(text, empty) -%}
+  {% if text and text.strip() %}
+    <div class="lines">
+      {%- for line in text.replace('\r\n', '\n').replace('\r', '\n').split('\n') -%}
+      <div dir="auto">{{ line }}</div>
+      {%- endfor -%}
+    </div>
+  {% else %}
+    {{ empty }}
+  {% endif %}
+{%- endmacro %}
+{% macro value(text) -%}
+  <bdi dir="auto">{{ (text or "").strip() or "Unknown" }}</bdi>
+{%- endmacro %}
+{% block content %}
+<div class="ticket-heading">
+  <strong class="status">{{ case.Status }}</strong> · Ticket {{ case.CaseNumber }}
+  <h1><bdi dir="auto">{{ case.Subject }}</bdi></h1>
+  <a href="/customers/{{ account.Id }}"><bdi dir="auto">{{ account.Name }}</bdi> · <bdi dir="auto">{{ account.Site }}</bdi></a>
+  · {{ account.BillingCountry }} · Contract {% include "contract.html" %}
+</div>
+<dl>
+  <dt>Summary</dt>
+  <dd>{{ lines(case.Description, "No summary available") }}</dd>
+</dl>
+<details>
+  <summary>Chat</summary>
+  {{ lines(case.Transcript__c, "No chat available") }}
+</details>
+<dl>
+  <dt>Team</dt>
+  <dd>{{ case.team }}</dd>
+  <dt>Written by</dt>
+  <dd>{{ value(case.SuppliedName) }} · {{ value(case.SuppliedEmail) }}</dd>
+  <dt>Language</dt>
+  <dd>{{ language }}</dd>
+  <dt>Product and version</dt>
+  <dd>{{ case.Product__c }} {{ case.ProductVersion__c or "unknown" }}</dd>
+  <dt>Type</dt>
+  <dd>{{ value(case.Type) }}</dd>
+  <dt>Original type</dt>
+  <dd>{{ value(case.OriginalType__c) }}</dd>
+  <dt>Why a ticket</dt>
+  <dd>{{ value(case.EscalationReason__c) }}</dd>
+  <dt>Escalation key</dt>
+  <dd>{{ value(case.EscalationKey__c) }}</dd>
+  <dt>Resolution</dt>
+  <dd>{{ lines(case.Resolution__c, "No resolution yet") }}</dd>
+</dl>
+{% if conflict %}
+<h2>Unsaved changes</h2>
+<dl>
+  <dt>Status</dt>
+  <dd>{{ value(values.Status) }}</dd>
+  <dt>Type</dt>
+  <dd>{{ value(values.Type) }}</dd>
+  <dt>Resolution</dt>
+  <dd>{{ lines(values.Resolution__c, "No resolution entered") }}</dd>
+</dl>
+<a href="/tickets/{{ case.CaseNumber }}">Review current ticket</a>
+{% else %}
+<form method="post" class="sheet">
+  <input type="hidden" name="revision" value="{{ revision }}">
+  <fieldset>
+    <legend>Status</legend>
+    {% if values.Status and values.Status not in choices.Status %}
+    <p>Invalid status · {{ value(values.Status) }}</p>
+    {% endif %}
+    {% for status in choices.Status %}
+    <label><input type="radio" name="Status" value="{{ status }}"{% if status == values.Status %} checked{% endif %} required> {{ status }}</label>
+    {% endfor %}
+  </fieldset>
+  <label>Type
+    <select name="Type">
+      {% if values.Type and values.Type not in choices.Type %}
+      <option value="" selected disabled>Invalid type · {{ values.Type }}</option>
+      {% endif %}
+      {% if not case.Type %}<option value="">Unknown</option>{% endif %}
+      {% for type in choices.Type %}
+      <option value="{{ type }}"{% if type == values.Type %} selected{% endif %}>{{ type }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Resolution
+    <textarea name="Resolution__c" rows="4" dir="auto">
+{{ values.Resolution__c or "" }}</textarea>
+  </label>
+  <button>Save ticket</button>
+</form>
+{% endif %}
+{% endblock %}

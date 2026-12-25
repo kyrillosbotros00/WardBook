@@ -11,7 +11,9 @@
   <nav aria-label="Staff">
     <span class="brand">WardBook</span>
     {% if request.state.staff %}
-      <a href="/customers">Customers</a>
+      {% for path, label in [("/tickets", "Tickets"), ("/customers", "Customers")] %}
+      <a href="{{ path }}"{% if request.scope.path.startswith(path) %} aria-current="page"{% endif %}>{{ label }}</a>
+      {% endfor %}
       <form method="post" action="/sign-out"><button class="plain">Sign out</button></form>
     {% endif %}
   </nav>

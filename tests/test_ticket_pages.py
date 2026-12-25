@@ -119,6 +119,8 @@ def test_filters(engineer):
     ]
     for field, value in zip(filters, ["PACS", "Zone 1", "Open"]):
         assert not rows(engineer.get("/tickets", params={**filters, field: value}))
+        repeated = engineer.get("/tickets", params=[(field, value)] * 2)
+        assert repeated.status_code == 422 and 'role="alert"' in repeated.text
         invalid = engineer.get("/tickets", params={field: "unknown"})
         assert invalid.status_code == 422 and 'role="alert"' in invalid.text
         assert "No tickets for this team" not in invalid.text
@@ -333,6 +335,16 @@ def test_save(engineer):
                 "Testing" if status == "In progress" else "Fixed تم"
             )
             assert facts(page)["Product and version"] == "PACS unknown"
+
+
+def test_clear_draft(engineer):
+    """Clearing an open ticket's resolution removes the saved draft."""
+    draft = edit(engineer.get(BEIRUT), resolution="Testing")
+    saved = engineer.post(BEIRUT, data=draft)
+    assert facts(saved)["Resolution"] == "Testing"
+    cleared = engineer.post(BEIRUT, data=edit(saved, resolution=""))
+    assert facts(cleared)["Resolution"] == "No resolution yet"
+    assert facts(engineer.get(BEIRUT))["Resolution"] == "No resolution yet"
 
 
 def test_refused_close(engineer):

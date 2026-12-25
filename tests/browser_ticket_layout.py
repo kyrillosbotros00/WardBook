@@ -132,6 +132,26 @@ def test_pages(browser_page, width):
     fits(page)
 
 
+def test_back_restores_filters(browser_page):
+    """Back should restore the filters that produced the visible tickets."""
+    page = browser_page
+    page.goto("/tickets")
+    page.get_by_label("Product").select_option("RIS")
+    page.get_by_label("Zone").select_option("Zone 3")
+    page.get_by_label("Status").select_option("In progress")
+    page.get_by_role("button", name="Filter tickets").click()
+    page.wait_for_url("**/tickets?product=RIS*")
+    assert page.locator("li .status").all_inner_texts() == ["In progress"]
+    page.go_back()
+    assert page.locator("li .status").all_inner_texts() == [
+        "Closed",
+        "In progress",
+        "Open",
+    ]
+    for label in ("Product", "Zone", "Status"):
+        assert page.get_by_label(label).input_value() == "All"
+
+
 def test_multiline(browser_page):
     """Save mixed-direction text and verify the empty line takes space."""
     page = browser_page

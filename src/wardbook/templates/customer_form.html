@@ -20,6 +20,10 @@
   <label>Contract end date (YYYY-MM-DD)
     <input name="ContractEndDate__c" value="{{ values.ContractEndDate__c }}" dir="auto" required>
   </label>
+  <label>Concurrent users (optional)<br>
+    <small>How many people can use the products at this branch at the same time?</small>
+    <input name="ConcurrentUsers__c" inputmode="numeric" value="{{ values.ConcurrentUsers__c or '' }}">
+  </label>
   <div class="actions">
     {% if conflict %}
     <a href="/customers/{{ account.Id }}">Review current profile</a>

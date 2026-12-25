@@ -13,19 +13,19 @@ from wardbook.web import create_app
 
 
 @pytest.fixture
-def profile_page(tmp_path, fields):
+def profile_page(tmp_path, fields, request):
     """Render the actual Cairo profile and stylesheet in Chrome."""
     password = secrets.token_urlsafe()
     with open_database(tmp_path / "wardbook.db").begin() as db:
         add_staff(db, "pacs2", password, "PACS", "2")
-        account = save_account(db, fields)
+        account = save_account(db, dict(fields, ConcurrentUsers__c=1000000))
         add_asset(db, account, "PACS", "5.0")
         path = f"/customers/{account.Id}"
     with TestClient(
         create_app(tmp_path), headers={"Origin": "http://testserver"}
     ) as client:
         client.post("/sign-in", data={"username": "pacs2", "password": password})
-        html = client.get(path).text
+        html = client.get(path + getattr(request, "param", "")).text
         css = client.get("/static/style.css").text
     with sync_playwright() as engine:
         browser = engine.chromium.launch(channel="chrome")
@@ -125,3 +125,27 @@ def test_customer_words_stay_whole(profile_page, width):
             "document.documentElement.scrollWidth <= innerWidth"
         )
     assert not split
+
+
+@pytest.mark.parametrize("profile_page", ["", "/edit"], indirect=True)
+@pytest.mark.parametrize("width", [390, 1280])
+def test_users_layout(profile_page, width):
+    """The largest count fits in both views and opens a numeric keyboard."""
+    page = profile_page
+    page.set_viewport_size({"width": width, "height": 780})
+    if page.locator("dl").count():
+        label = page.get_by_text("Concurrent users", exact=True)
+        value = page.get_by_text("1,000,000", exact=True)
+    else:
+        label = page.locator("label").filter(has_text="Concurrent users")
+        value = page.get_by_label("Concurrent users")
+        assert value.is_visible()
+        assert value.input_value() == "1000000"
+        assert value.get_attribute("inputmode") == "numeric"
+        assert value.evaluate("el => el.type") == "text"
+    for element in (label, value):
+        assert element.is_visible()
+        assert element.evaluate("el => el.scrollWidth <= el.clientWidth")
+        box = element.bounding_box()
+        assert 0 <= box["x"] < box["x"] + box["width"] <= width
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

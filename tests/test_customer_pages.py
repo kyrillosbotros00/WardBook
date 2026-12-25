@@ -241,8 +241,9 @@ def assert_products(page, **expected):
     assert page.text.count('<div class="product">') == len(expected)
 
 
-def test_product_lifecycle(editor, profile):
+def test_product_lifecycle(editor, school):
     """Show each installation, a correction and removal."""
+    profile = editor.post("/customers/new", data=dict(school, ConcurrentUsers__c="25"))
     pacs = product(editor, profile, Product__c="PACS", Version__c="5.0.3.1123")
     assert_products(pacs, PACS="5.0.3.1123")
     both = product(editor, pacs, Product__c="RIS", Version__c="")
@@ -253,6 +254,7 @@ def test_product_lifecycle(editor, profile):
     removed = product(editor, updated, "remove", Product__c="RIS")
     assert_products(removed, PACS="6.0")
     assert "unknown" not in removed.text
+    assert_users(removed, "25")
 
 
 def test_available_products(editor, profile):
@@ -746,3 +748,92 @@ def test_library_failure_location(editor, caplog):
         r"loaders\.py:\d+ get_source from web\.py:\d+ render", caplog.messages[-1]
     )
     assert "absent" not in caplog.text
+
+
+def assert_users(page, value):
+    """Match the profile value under its own label."""
+    assert page.status_code == 200
+    assert re.search(rf"<dt>Concurrent users</dt>\s*<dd>{value}</dd>", page.text)
+
+
+def assert_users_input(page, value):
+    """Check the actual input including original spaces."""
+    field = re.search(r'<input [^>]*name="ConcurrentUsers__c"[^>]*>', page.text)
+    assert field and f'value="{value}"' in field[0]
+
+
+def test_users_restart(staff, tmp_path, school):
+    """A saved count survives a fresh app and login."""
+    client, password = staff
+    login(client, password)
+    page = client.post("/customers/new", data=dict(school, ConcurrentUsers__c=" 25 "))
+    assert_users(page, "25")
+    with TestClient(create_app(tmp_path), headers=BROWSER) as restarted:
+        login(restarted, password)
+        assert_users(restarted.get(page.url.path), "25")
+
+
+def test_users_unknown(editor, school):
+    """An empty count is unknown and editable as blank."""
+    page = editor.post("/customers/new", data=dict(school, ConcurrentUsers__c=""))
+    assert_users(page, "unknown")
+    assert_users_input(editor.get(page.url.path + "/edit"), "")
+
+
+@pytest.mark.parametrize(
+    "changes", [[("40", "40"), ("", "unknown")], [("1", "1"), ("1000000", "1,000,000")]]
+)
+def test_users_edit(editor, school, changes):
+    """Show plain digits on edit and grouped digits on the profile."""
+    page = editor.post("/customers/new", data=dict(school, ConcurrentUsers__c="25"))
+    path = page.url.path + "/edit"
+    assert_users_input(editor.get(path), "25")
+    for typed, displayed in changes:
+        data = dict(school, revision=revision(page), ConcurrentUsers__c=typed)
+        page = editor.post(path, data=data)
+        assert_users(page, displayed)
+        assert_users_input(editor.get(path), typed)
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        "0",
+        "-5",
+        "2.5",
+        "many",
+        "٢٥",
+        "1000001",
+        pytest.param("9" * 5000, id="long"),
+        " 0040 ",
+    ],
+)
+def test_users_refused(editor, school, typed):
+    """Keep the submission even when a different field caused the refusal."""
+    page = editor.post("/customers/new", data=dict(school, ConcurrentUsers__c="25"))
+    data = dict(school, revision=revision(page), ConcurrentUsers__c=typed)
+    if typed == " 0040 ":
+        data["ContractEndDate__c"] = "bad"
+    result = editor.post(page.url.path + "/edit", data=data)
+    assert result.status_code == 422
+    if typed != " 0040 ":
+        assert "Enter a whole number from 1 to 1,000,000." in result.text
+    assert_users_input(result, typed)
+    assert_users(editor.get(page.url.path), "25")
+
+
+def test_users_conflict(editor, school):
+    """Changing only the count invalidates a colleague's open form."""
+    page = editor.post("/customers/new", data=dict(school, ConcurrentUsers__c="25"))
+    path = page.url.path + "/edit"
+    first, second = editor.get(path), editor.get(path)
+    data = dict(school, revision=revision(first), ConcurrentUsers__c="40")
+    assert editor.post(path, data=data).status_code == 200
+    stale = dict(
+        school, revision=revision(second), Site="Other", ConcurrentUsers__c="25"
+    )
+    result = editor.post(path, data=stale)
+    assert result.status_code == 409
+    assert "This profile changed" in result.text
+    assert_users_input(result, "25")
+    assert_users(editor.get(page.url.path), "40")

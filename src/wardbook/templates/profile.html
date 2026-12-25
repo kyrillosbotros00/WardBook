@@ -15,6 +15,8 @@
   <dd>{{ account.BillingCountry }} ({{ account.Zone__c }})</dd>
   <dt>Service contract</dt>
   <dd>{% include "contract.html" %}</dd>
+  <dt>Concurrent users</dt>
+  <dd>{{ "{:,}".format(account.ConcurrentUsers__c) if account.ConcurrentUsers__c is not none else "unknown" }}</dd>
   <dt>Products</dt>
   <dd>
     {% for name, asset in installed.items() %}

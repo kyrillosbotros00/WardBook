@@ -19,6 +19,8 @@ def test_wheel_assets(tmp_path):
     subprocess.run(["uv", "build", "--wheel"], cwd=tmp_path, check=True)
     with ZipFile(next((tmp_path / "dist").glob("*.whl"))) as wheel:
         files = set(wheel.namelist())
+    for module in (root / "src/wardbook").glob("*.py"):
+        assert f"wardbook/{module.name}" in files
     assert "wardbook/countries.csv" in files
     assert "wardbook/static/style.css" in files
     for template in (root / "src/wardbook/templates").glob("*.html"):

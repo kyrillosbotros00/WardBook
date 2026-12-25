@@ -14,7 +14,7 @@ from wardbook.web import create_app
 
 
 @pytest.fixture(scope="module")
-def browser_page(tmp_path_factory):
+def browser_page(tmp_path_factory, request):
     """Sign in to a private demo server using local Chrome."""
     folder = tmp_path_factory.mktemp("browser")
     password = secrets.token_urlsafe()
@@ -34,7 +34,7 @@ def browser_page(tmp_path_factory):
                 page = browser.new_page(base_url=url)
                 page.set_default_timeout(10000)
                 page.goto("/")
-                page.get_by_label("Username").fill("manager")
+                page.get_by_label("Username").fill(getattr(request, "param", "manager"))
                 page.get_by_label("Password").fill(password)
                 page.get_by_role("button", name="Sign in").click()
                 page.wait_for_url("**/tickets")
@@ -168,3 +168,40 @@ def test_multiline(browser_page):
         "ltr",
     ]
     assert lines.nth(1).bounding_box()["height"] > 0
+
+
+@pytest.mark.parametrize("browser_page", ["pacs2"], indirect=True, scope="module")
+@pytest.mark.parametrize(
+    ("path", "expected", "count"),
+    [
+        ("/tickets", ["PACS", "Zone 2", "All"], 1),
+        ("/tickets?product=All&zone=All&status=All", ["All"] * 3, 3),
+    ],
+)
+def test_back_as_engineer(browser_page, path, expected, count):
+    """Back distinguishes the engineer's team from an explicit all-teams link."""
+    page = browser_page
+    page.goto(path)
+    labels = ["Product", "Zone", "Status"]
+    for label, choice in zip(labels, ["RIS", "Zone 3", "In progress"]):
+        page.get_by_label(label).select_option(choice)
+    page.get_by_role("button", name="Filter tickets").click()
+    page.wait_for_url("**/tickets?product=RIS*")
+    assert "Dubai" in page.locator("li").inner_text()
+    page.go_back()
+    assert page.locator("li").count() == count
+    assert "Beirut" in page.locator("ul").inner_text()
+    assert [page.get_by_label(label).input_value() for label in labels] == expected
+
+
+def test_back_customer_search(browser_page):
+    """Back restores the query that produced the visible branch."""
+    page = browser_page
+    page.goto("/customers?q=Cairo")
+    search = page.get_by_role("searchbox")
+    search.fill("Dubai")
+    page.get_by_role("button", name="Search").click()
+    page.wait_for_url("**/customers?q=Dubai")
+    page.go_back()
+    assert "Cairo" in page.locator("li").inner_text()
+    assert search.input_value() == "Cairo"

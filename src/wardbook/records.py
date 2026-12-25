@@ -86,6 +86,23 @@ def _check_profile(session: Session, fields: dict) -> None:
         )
 
 
+def _concurrent_users(value) -> int | None:
+    """Accept a count from a caller or plain digits from the form."""
+    if isinstance(value, str):
+        value = value.strip()
+        if not value:
+            return None
+        if re.fullmatch(r"[0-9]{1,7}", value):
+            value = int(value)
+    if value is None or (type(value) is int and 1 <= value <= 1_000_000):
+        return value
+    raise RecordError(
+        "INVALID_FIELD",
+        "Enter a whole number from 1 to 1,000,000.",
+        ["ConcurrentUsers__c"],
+    )
+
+
 def save_account(
     session: Session, fields: dict, account: Account | None = None
 ) -> Account:
@@ -97,6 +114,8 @@ def save_account(
         "BillingCountry": fields["BillingCountry"],
         "ContractEndDate__c": fields["ContractEndDate__c"],
     }
+    if "ConcurrentUsers__c" in fields:
+        values["ConcurrentUsers__c"] = _concurrent_users(fields["ConcurrentUsers__c"])
     message = "This customer already has a branch with that name."
     with _save(session, message, ["Name", "Site"]):
         if account is None:

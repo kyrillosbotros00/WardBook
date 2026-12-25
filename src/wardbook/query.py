@@ -1,5 +1,6 @@
 """Read a limited SOQL SELECT using only public fields and bound values."""
 
+import json
 import operator
 import re
 from datetime import UTC, date, datetime
@@ -10,6 +11,15 @@ from sqlalchemy.orm import Session
 
 from wardbook.models import Account, Asset, Case, Country
 from wardbook.records import RecordError
+
+MAX_RECORDS = 2000
+MAX_RESULT_BYTES = 1024 * 1024
+
+
+def compact_json(value):
+    """Use the same UTF-8 JSON representation for sizing and tool output."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
 
 _PARSER = Lark(
     r"""
@@ -253,6 +263,16 @@ def run_query(session: Session, text: str) -> dict:
         seen.add(name)
         selected.append((name, column))
     statement = _statement(model, fields, selected, clauses)
-    rows = session.connection().execute(statement)
-    records = [_record(model, selected, row) for row in rows]
-    return {"totalSize": len(records), "done": True, "records": records}
+    records = []
+    result = {"totalSize": 0, "done": True, "records": records}
+    size = len(compact_json(result))
+    with session.connection().execute(statement) as rows:
+        for row in rows:
+            record = _record(model, selected, row)
+            size += len(compact_json(record).encode()) + bool(records)
+            count = len(records) + 1
+            if count > MAX_RECORDS or size + len(str(count)) - 1 > MAX_RESULT_BYTES:
+                raise _malformed("Result too large. Add conditions or a LIMIT.")
+            records.append(record)
+    result["totalSize"] = len(records)
+    return result

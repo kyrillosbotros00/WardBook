@@ -309,11 +309,11 @@ The database lives in the folder named by the setting `WARDBOOK_DATA`, which is 
 | Open a ticket whose summary and chat contain a script tag | The tag shows as text |
 | Open a ticket number that doesn't exist | "Not found" |
 
-- [ ] Write the tests and see them fail
-- [ ] Build the two pages, and add the tickets to the customer profile
-- [ ] See the tests pass
-- [ ] Check both pages in a browser with the Arabic ticket, wide and narrow
-- [ ] Commit "feat: ticket pages"
+- [x] Write the tests and see them fail
+- [x] Build the two pages, and add the tickets to the customer profile
+- [x] See the tests pass
+- [x] Check both pages in a browser with the Arabic ticket, wide and narrow
+- [x] Commit "feat: ticket pages"
 
 ## Task 7: Query reader
 

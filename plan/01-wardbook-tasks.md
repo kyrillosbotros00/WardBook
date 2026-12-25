@@ -376,9 +376,9 @@ The database lives in the folder named by the setting `WARDBOOK_DATA`, which is 
 
 With an address, a token and the demo password in the settings `WARDBOOK_URL`, `WARDBOOK_TOKEN` and `WARDBOOK_PASSWORD`, the same tests run against that address instead. Task 9 needs this.
 
-- [ ] Write the tests and see them fail
-- [ ] Build the two tools and the token check, and plug them into the app
-- [ ] See the tests pass, then commit "feat: MCP server"
+- [x] Write the tests and see them fail
+- [x] Build the two tools and the token check, and plug them into the app
+- [x] See the tests pass, then commit "feat: MCP server"
 
 ## Task 9: Container and README
 

@@ -1,0 +1,216 @@
+"""Stateless Streamable HTTP for the two Salesforce-compatible tools."""
+
+import json
+import logging
+import os
+import re
+from contextlib import asynccontextmanager
+
+from anyio import CapacityLimiter, to_thread
+from mcp import types
+from mcp.server.lowlevel import Server
+from mcp.server.transport_security import TransportSecuritySettings
+from sqlalchemy.exc import SQLAlchemyError
+from starlette.datastructures import Headers
+from starlette.responses import Response
+
+from wardbook.access import check_token
+from wardbook.query import compact_json, run_query
+from wardbook.records import RecordError, create_case
+
+# The SDK can log whole protocol messages and validation errors.
+logging.getLogger("mcp").setLevel(logging.CRITICAL + 1)
+
+PATH = "/platform/mcp/v1/platform/sobject-mutations"
+REQUEST_BYTES = 2 * 1024 * 1024
+DATABASE_CALLS = 4
+DEFAULT_HOSTS = "localhost,127.0.0.1,wardbook"
+
+
+def transport_security():
+    """Allow explicit host names with or without a port."""
+    hosts = [h.strip() for h in os.getenv("WARDBOOK_HOSTS", DEFAULT_HOSTS).split(",")]
+    label = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
+    for host in hosts:
+        if len(host) > 253 or not all(label.fullmatch(p) for p in host.split(".")):
+            raise ValueError(
+                "WARDBOOK_HOSTS needs comma-separated host names without ports."
+            )
+    allowed = hosts + [f"{h}:*" for h in hosts]
+    return TransportSecuritySettings(
+        allowed_hosts=allowed,
+        allowed_origins=[f"{s}://{h}" for h in allowed for s in ("http", "https")],
+    )
+
+
+def tool(name, description, **fields):
+    """Publish required arguments under their exact wire names."""
+    return types.Tool(
+        name=name,
+        description=description,
+        input_schema={
+            "type": "object",
+            "properties": {k: {"type": v} for k, v in fields.items()},
+            "required": list(fields),
+            "additionalProperties": False,
+        },
+    )
+
+
+async def list_tools(ctx, params):
+    """Expose reads and ticket creation only."""
+    return types.ListToolsResult(
+        tools=[
+            tool(
+                "soqlQuery",
+                "Read Account, Asset or Case records with a SOQL SELECT. "
+                "No joins beyond Account fields, updates or deletes.",
+                query="string",
+            ),
+            tool(
+                "createSobjectRecord",
+                "Open a Case from a field map. Cannot set status or team, "
+                "create other objects, update or delete records.",
+                **{"sobject-name": "string", "body": "object"},
+            ),
+        ]
+    )
+
+
+def validate_arguments(name, args):
+    """Return Salesforce errors for invalid tool arguments."""
+    if name == "soqlQuery":
+        required = ("query",)
+    elif name == "createSobjectRecord":
+        required = ("sobject-name", "body")
+    else:
+        raise RecordError("INVALID_FIELD", "Unknown tool.", [])
+    for field in required:
+        if field not in args:
+            raise RecordError(
+                "REQUIRED_FIELD_MISSING", f"{field} is required.", [field]
+            )
+    for field in args:
+        if field not in required:
+            raise RecordError("INVALID_FIELD", "Unexpected argument.", [field])
+    if name == "createSobjectRecord":
+        if args["sobject-name"] != "Case":
+            raise RecordError(
+                "INSUFFICIENT_ACCESS_OR_READONLY",
+                "Only Case creation is allowed.",
+                ["sobject-name"],
+            )
+        if not isinstance(args["body"], dict):
+            raise RecordError("INVALID_FIELD", "Supply a field map for body.", ["body"])
+
+
+class Endpoint:
+    """Share one capacity limit between token checks and tool calls."""
+
+    def __init__(self, sessions, log_failure):
+        self.log_failure = log_failure
+        self.sessions = sessions
+        self.slots = CapacityLimiter(DATABASE_CALLS)
+        self.security = transport_security()
+
+    @asynccontextmanager
+    async def lifespan(self, app):
+        """Give each ASGI lifespan its own single-use SDK manager."""
+        server = Server(
+            "WardBook", on_list_tools=list_tools, on_call_tool=self.call_tool
+        )
+        http = server.streamable_http_app(
+            streamable_http_path=PATH,
+            stateless_http=True,
+            json_response=True,
+            max_request_body_size=REQUEST_BYTES,
+            transport_security=self.security,
+        )
+        async with server.session_manager.run():
+            yield {"mcp_http": http}
+
+    def execute(self, name, args):
+        """Validate wire arguments and commit only successful operations."""
+        validate_arguments(name, args)
+        with self.sessions.begin() as db:
+            if name == "soqlQuery":
+                data = run_query(db, args["query"])
+            else:
+                case = create_case(db, args["body"])
+                data = {"id": case.Id, "success": True, "errors": []}
+        return types.CallToolResult(
+            structured_content=data,
+            content=[types.TextContent(type="text", text=compact_json(data))],
+        )
+
+    async def call_tool(self, ctx, params):
+        """Map domain failures to Salesforce errors without exposing internals."""
+        try:
+            return await to_thread.run_sync(
+                self.execute, params.name, params.arguments or {}, limiter=self.slots
+            )
+        except RecordError as error:
+            problem = error
+        except Exception as error:  # noqa: BLE001 - redact all unexpected tool failures
+            self.log_failure(error)
+            problem = RecordError(
+                "UNKNOWN_EXCEPTION", "The request failed. Try again.", []
+            )
+        text = json.dumps(
+            [
+                {
+                    "errorCode": problem.code,
+                    "message": problem.message,
+                    "fields": problem.fields,
+                }
+            ]
+        )
+        return types.CallToolResult(
+            is_error=True, content=[types.TextContent(type="text", text=text)]
+        )
+
+    def authorized(self, token):
+        """Look up the current digest in a worker-owned session."""
+        with self.sessions() as db:
+            return check_token(db, token)
+
+    async def reject(self, scope):
+        """Check credentials before the transport reads even one body chunk."""
+        headers = Headers(scope=scope)
+        auth = headers.getlist("authorization")
+        match = len(auth) == 1 and re.fullmatch(
+            r"(?i:Bearer) ([A-Za-z0-9_-]+)", auth[0]
+        )
+        try:
+            if not match or not await to_thread.run_sync(
+                self.authorized, match[1], limiter=self.slots
+            ):
+                return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
+        except SQLAlchemyError:
+            return Response(status_code=503)
+        host = headers.get("host", "")
+        # The SDK also matches its literal ":*" allowlist entries.
+        if host.endswith(":*"):
+            return Response(status_code=421)
+        expected = f"{scope['scheme']}://{host}".lower()
+        if any(origin.lower() != expected for origin in headers.getlist("origin")):
+            return Response(status_code=403)
+
+
+class Dispatch:
+    """Send every path except the exact MCP endpoint through staff middleware."""
+
+    def __init__(self, app, endpoint):
+        self.staff = app
+        self.endpoint = endpoint
+
+    async def __call__(self, scope, receive, send):
+        if (
+            scope["type"] == "http"
+            and scope["path"] == PATH
+            and scope.get("raw_path", PATH.encode()) == PATH.encode()
+        ):
+            target = await self.endpoint.reject(scope) or scope["state"]["mcp_http"]
+        else:
+            target = self.staff
+        await target(scope, receive, send)

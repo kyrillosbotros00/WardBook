@@ -1,6 +1,6 @@
 # WardBook
 
-WardBook manages customer profiles and support tickets. Staff use the browser. MCP access for live chat and support agents is planned.
+WardBook manages customer profiles and support tickets. Staff use the browser. Live chat and support agents connect through MCP.
 
 A customer can have several branches. Each profile describes one branch and lists its installed products. Each branch can have one version per product. Leave the version blank when it is unknown.
 
@@ -19,3 +19,12 @@ Set `WARDBOOK_DATA` to a folder only you can use (default `data`). Keep real dat
 - `uv run wardbook demo` loads seven branches and three tickets into a database without customers or staff. The ten demo accounts share one password and are not for real use.
 
 Start with `uv run wardbook serve` and open http://localhost:8001. The server listens on all interfaces, so use a private network.
+
+## Connect an app
+
+Use Streamable HTTP at `http://localhost:8001/platform/mcp/v1/platform/sobject-mutations`. Send the token from `new-token` as a Bearer token on every request. Replacing it revokes the old token immediately.
+
+- `soqlQuery` takes a SOQL `query` to read accounts, assets or tickets.
+- `createSobjectRecord` takes `sobject-name` set to `Case` and a `body` containing ticket fields. Apps cannot update or delete records.
+
+Set `WARDBOOK_HOSTS` before starting the server to replace the default MCP hosts (`localhost,127.0.0.1,wardbook`). Use comma-separated names without ports. Each name works on any port.

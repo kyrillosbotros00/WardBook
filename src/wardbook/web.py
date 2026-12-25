@@ -24,7 +24,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.body_limit import RequestBodyLimitMiddleware
 from starlette.middleware.exceptions import ExceptionMiddleware
 
-from wardbook import records
+from wardbook import mcp_server, records
 from wardbook.access import PRODUCTS, check_password
 from wardbook.models import Account, Case, Country, Staff, open_database
 
@@ -113,7 +113,7 @@ def page_error(request, error):
     return response
 
 
-def unexpected_failure(request, error):
+def log_failure(error):
     """Log the failure location without its message, locals or submitted values."""
     frames = traceback.extract_tb(error.__traceback__)
     origin = frames[-1]
@@ -127,6 +127,11 @@ def unexpected_failure(request, error):
     logging.getLogger("uvicorn.error").error(
         "Unhandled %s at %s", type(error).__name__, location
     )
+
+
+def unexpected_failure(request, error):
+    """Show a generic staff error page after logging the location."""
+    log_failure(error)
     return render(
         request,
         "error",
@@ -138,9 +143,11 @@ def unexpected_failure(request, error):
 
 def create_app(folder: Path) -> FastAPI:
     """Give each server process its own signing key and live sessions."""
-    app = FastAPI(openapi_url=None)
+    sessions = open_database(folder / "wardbook.db")
+    endpoint = mcp_server.Endpoint(sessions, log_failure)
+    app = FastAPI(openapi_url=None, lifespan=endpoint.lifespan)
     app.add_middleware(RequestBodyLimitMiddleware, max_body_size=64 * 1024)
-    app.state.sessions = open_database(folder / "wardbook.db")
+    app.state.sessions = sessions
     app.state.signer = URLSafeTimedSerializer(secrets.token_bytes(32))
     app.state.logins = {}
     app.state.password_slots = Semaphore(2)
@@ -194,6 +201,7 @@ def create_app(folder: Path) -> FastAPI:
         return response
 
     app.include_router(pages)
+    app.add_middleware(mcp_server.Dispatch, endpoint=endpoint)
     return app
 
 

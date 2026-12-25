@@ -1,0 +1,657 @@
+"""Exercise Streamable HTTP against a private server or a running demo."""
+
+import asyncio
+import json
+import os
+import secrets
+import socket
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from threading import Thread
+from uuid import uuid4
+
+import httpx2
+import pytest
+import uvicorn
+from mcp import Client
+from mcp.client.streamable_http import streamable_http_client
+
+from wardbook.access import new_token
+from wardbook.setup import load_demo
+from wardbook.web import create_app
+
+PATH = "/platform/mcp/v1/platform/sobject-mutations"
+QUERY = "soqlQuery"
+CREATE = "createSobjectRecord"
+EXTERNAL = os.getenv("WARDBOOK_URL")
+pytestmark = pytest.mark.anyio
+
+
+@dataclass
+class Demo:
+    """Keep credentials out of test reports."""
+
+    url: str
+    token: str = field(repr=False)
+    password: str = field(repr=False)
+    sessions: object = field(default=None, repr=False)
+
+    @asynccontextmanager
+    async def connect(self, **headers):
+        """Initialize the SDK over a fresh authenticated connection."""
+        headers.setdefault("Authorization", f"Bearer {self.token}")
+        async with (
+            asyncio.timeout(30),
+            httpx2.AsyncClient(headers=headers, timeout=10) as http,
+            Client(streamable_http_client(self.url + PATH, http_client=http)) as client,
+        ):
+            yield client
+
+
+@pytest.fixture
+def anyio_backend():
+    """Use the same event loop as the server."""
+    return "asyncio"
+
+
+@pytest.fixture(scope="module")
+def demo(tmp_path_factory, request):
+    """Bind before starting the thread and always shut it down."""
+    if EXTERNAL:
+        yield Demo(
+            EXTERNAL.rstrip("/").removesuffix(PATH),
+            os.environ["WARDBOOK_TOKEN"],
+            os.environ["WARDBOOK_PASSWORD"],
+        )
+        return
+    folder = tmp_path_factory.mktemp("mcp")
+    with pytest.MonkeyPatch.context() as env, socket.socket() as sock:
+        env.setenv("WARDBOOK_DATA", str(folder))
+        if hasattr(request, "param"):
+            env.setenv("WARDBOOK_HOSTS", request.param)
+        else:
+            env.delenv("WARDBOOK_HOSTS", raising=False)
+        app = create_app(folder)
+        password = secrets.token_urlsafe()
+        with app.state.sessions.begin() as db:
+            load_demo(db, password)
+            token = new_token(db, "agents")
+        sock.bind(("127.0.0.1", 0))
+        sock.listen()
+        server = uvicorn.Server(uvicorn.Config(app, access_log=False, log_config=None))
+        thread = Thread(target=server.run, args=([sock],), daemon=True)
+        thread.start()
+        try:
+            yield Demo(
+                f"http://127.0.0.1:{sock.getsockname()[1]}",
+                token,
+                password,
+                app.state.sessions,
+            )
+        finally:
+            server.should_exit = True
+            thread.join(15)
+            assert not thread.is_alive()
+
+
+def success(result):
+    """Check the machine and text representations agree."""
+    assert not result.is_error
+    assert json.loads(result.content[0].text) == result.structured_content
+    return result.structured_content
+
+
+def failure(result, code, fields):
+    """Require exactly one Salesforce error with no successful payload."""
+    assert result.is_error and result.structured_content is None
+    (block,) = result.content
+    (error,) = json.loads(block.text)
+    assert set(error) == {"errorCode", "message", "fields"}
+    assert error["errorCode"] == code and error["fields"] == fields
+    assert error["message"].strip()
+    return error["message"]
+
+
+async def read(client, query):
+    """Require the complete REST envelope."""
+    data = success(await client.call_tool(QUERY, {"query": query}))
+    rows = data["records"]
+    assert data == {"totalSize": len(rows), "done": True, "records": rows}
+    assert data["done"] is True
+    return rows
+
+
+async def ticket(client, **values):
+    """Build an independent retry group for the Cairo branch."""
+    (branch,) = await read(
+        client,
+        "SELECT Id FROM Account WHERE Name='Nile Crest Hospital' AND Site='Cairo'",
+    )
+    key = uuid4().hex
+    body = {
+        "AccountId": branch["Id"],
+        "Product__c": "PACS",
+        "Subject": f"Demo {key}",
+        "EscalationKey__c": key,
+    }
+    return {"sobject-name": "Case", "body": body | values}
+
+
+async def saved(client, args, result):
+    """Match the returned id to exactly one stored ticket by key."""
+    data = success(result)
+    assert data == {"id": data["id"], "success": True, "errors": []}
+    assert data["success"] is True and len(data["id"]) == 18
+    body = args["body"]
+    (row,) = await read(
+        client,
+        "SELECT Id,CaseNumber,AccountId,Subject,Product__c "
+        f"FROM Case WHERE EscalationKey__c='{body['EscalationKey__c']}'",
+    )
+    assert row["Id"] == data["id"]
+    for name in ("AccountId", "Product__c", "Subject"):
+        assert row[name] == body[name]
+    assert row["CaseNumber"].isdigit()
+    return row["CaseNumber"]
+
+
+async def test_tools(demo):
+    """Advertise only the two exact public signatures."""
+    async with demo.connect() as client:
+        caps = client.server_capabilities
+        assert caps.resources is caps.prompts is None
+        listing = await client.list_tools()
+        assert not listing.next_cursor and len(listing.tools) == 2
+        expected = {
+            QUERY: {"query": "string"},
+            CREATE: {"sobject-name": "string", "body": "object"},
+        }
+        for tool in listing.tools:
+            assert tool.description
+            schema = tool.input_schema
+            fields = expected.pop(tool.name)
+            assert set(schema["required"]) == fields.keys()
+            assert {k: v["type"] for k, v in schema["properties"].items()} == fields
+        assert not expected
+
+
+async def test_demo_reads(demo):
+    """Check all demo branches and only Cairo's installed versions."""
+    async with demo.connect() as client:
+        rows = await read(client, "SELECT Name, Site FROM Account")
+        assert {(r["Name"], r["Site"]) for r in rows} >= {
+            ("Acacia Plains Hospital", "Main"),
+            ("Cedarfall General", "Main"),
+            ("Clinique Beaulac", "Main"),
+            ("Harborlight Clinic", "Beirut"),
+            ("Nile Crest Hospital", "Cairo"),
+            ("Nile Crest Hospital", "Dubai"),
+            ("Old Quay Radiology", "Perth"),
+        }
+        rows = await read(
+            client,
+            "SELECT Product__c,Version__c FROM Asset WHERE "
+            "Account.Name='Nile Crest Hospital' AND Account.Site='Cairo'",
+        )
+        assert sorted((r["Product__c"], r["Version__c"]) for r in rows) == [
+            ("PACS", "5.0.3.1123"),
+            ("RIS", "5.1.0.96"),
+        ]
+
+
+async def login(http, demo, username):
+    """Require an actual authenticated team page."""
+    response = await http.post(
+        "/sign-in",
+        headers={"Origin": demo.url},
+        data={"username": username, "password": demo.password},
+    )
+    assert response.status_code == 303
+    page = await http.get("/tickets")
+    assert page.status_code == 200 and "Your team" in page.text
+    return page.text
+
+
+async def test_open_and_route(demo):
+    """Verify both team views after a committed create."""
+    async with demo.connect() as client:
+        args = await ticket(client)
+        number = await saved(client, args, await client.call_tool(CREATE, args))
+    for user, visible in [("pacs2", True), ("ris3", False)]:
+        async with httpx2.AsyncClient(base_url=demo.url, timeout=10) as http:
+            page = await login(http, demo, user)
+            assert (f'href="/tickets/{number}"' in page) is visible
+            assert (args["body"]["Subject"] in page) is visible
+
+
+@pytest.mark.parametrize("parallel", [False, True])
+async def test_duplicate(demo, parallel):
+    """Check two sequential retries and a race with one winner."""
+    async with demo.connect() as client:
+        args = await ticket(client)
+        if parallel:
+            calls = await asyncio.gather(
+                *(client.call_tool(CREATE, args) for _ in range(2))
+            )
+            first, retry = sorted(calls, key=lambda r: r.is_error)
+            retries = [retry]
+        else:
+            first = await client.call_tool(CREATE, args)
+            retries = [await client.call_tool(CREATE, args) for _ in range(2)]
+        for retry in retries:
+            failure(retry, "DUPLICATE_VALUE", ["EscalationKey__c"])
+        await saved(client, args, first)
+
+
+async def test_permissions(demo):
+    """Disallow other objects and staff-only fields without saving a case."""
+    async with demo.connect() as client:
+        args = await ticket(client, Status="Closed")
+        for values, name in [
+            ({"sobject-name": "Account", "body": {"Name": "Demo"}}, "sobject-name"),
+            (args, "Status"),
+        ]:
+            failure(
+                await client.call_tool(CREATE, values),
+                "INSUFFICIENT_ACCESS_OR_READONLY",
+                [name],
+            )
+        key = args["body"]["EscalationKey__c"]
+        assert not await read(
+            client, f"SELECT Id FROM Case WHERE EscalationKey__c='{key}'"
+        )
+
+
+async def test_bearer(demo):
+    """Reject missing, incorrect, malformed and repeated credentials."""
+    good = ("Authorization", f"Bearer {demo.token}")
+    async with httpx2.AsyncClient(base_url=demo.url) as http:
+        for headers in [
+            [],
+            [("Authorization", f"Bearer {secrets.token_urlsafe(32)}")],
+            [("Authorization", f"Basic {demo.token}")],
+            [good, good],
+        ]:
+            for method in ("initialize", "tools/list", "tools/call"):
+                r = await http.post(
+                    PATH,
+                    headers=headers,
+                    json={"jsonrpc": "2.0", "id": 1, "method": method},
+                )
+                assert (
+                    r.status_code == 401 and r.headers["www-authenticate"] == "Bearer"
+                )
+
+
+async def test_hosts(demo):
+    """Accept the container address and reject foreign hosts and origins."""
+    async with demo.connect(Host="wardbook:8001") as client:
+        assert len((await client.list_tools()).tools) == 2
+    for host in ("localhost", "wardbook", "127.0.0.1:4321"):
+        async with demo.connect(Host=host, Origin=f"http://{host}") as client:
+            assert len((await client.list_tools()).tools) == 2
+    async with httpx2.AsyncClient(
+        base_url=demo.url, headers={"Authorization": f"Bearer {demo.token}"}
+    ) as http:
+        for headers, status in [
+            ({"Host": "other.example"}, 421),
+            ({"Host": "wardbook:*"}, 421),
+            ({"Origin": "https://other.example"}, 403),
+            ({"Host": "wardbook:8001", "Origin": "http://localhost:8001"}, 403),
+        ]:
+            assert (
+                await http.post(PATH, headers=headers, json={})
+            ).status_code == status
+
+
+async def test_exact_path_and_separate_credentials(demo):
+    """Keep cookies, tokens and form protections on their own side."""
+    async with httpx2.AsyncClient(base_url=demo.url) as http:
+        await login(http, demo, "pacs2")
+        assert (await http.post(PATH, json={})).status_code == 401
+    async with httpx2.AsyncClient(
+        base_url=demo.url, headers={"Authorization": f"Bearer {demo.token}"}
+    ) as http:
+        for path in (
+            "/tickets",
+            PATH + "/",
+            PATH + "x",
+            PATH + "/tools",
+            PATH.upper(),
+            PATH.replace("platform", "%70latform"),
+        ):
+            response = await http.get(path)
+            assert (
+                response.status_code == 303
+                and response.headers["location"] == "/sign-in"
+            )
+            assert (await http.post(path)).status_code == 403
+        r = await http.post(
+            "/customers/new", headers={"Origin": demo.url}, data={"Name": "Demo"}
+        )
+        assert r.status_code == 303 and r.headers["location"] == "/sign-in"
+
+
+local = pytest.mark.skipif(
+    bool(EXTERNAL), reason="Requires access to the running server internals"
+)
+
+
+@local
+@pytest.mark.parametrize(
+    "hosts",
+    [
+        "",
+        " , ",
+        "localhost,",
+        "*",
+        "https://localhost",
+        "wardbook:8001",
+        "bad name",
+        "-bad",
+        "a..b",
+    ],
+)
+def test_invalid_hosts(tmp_path, monkeypatch, hosts):
+    """Refuse unsafe configuration at startup."""
+    monkeypatch.setenv("WARDBOOK_HOSTS", hosts)
+    with pytest.raises(ValueError, match="WARDBOOK_HOSTS"):
+        create_app(tmp_path)
+
+
+@local
+async def test_rotation(demo):
+    """Recheck even an initialized connection before a list or a call."""
+    with demo.sessions.begin() as db:
+        old = new_token(db, "live-chat")
+    async with demo.connect(Authorization=f"Bearer {old}") as client:
+        assert len((await client.list_tools()).tools) == 2
+        with demo.sessions.begin() as db:
+            fresh = new_token(db, "live-chat")
+        async with httpx2.AsyncClient(
+            base_url=demo.url, headers={"Authorization": f"Bearer {old}"}
+        ) as http:
+            for method in ("tools/list", "tools/call"):
+                r = await http.post(
+                    PATH, json={"jsonrpc": "2.0", "id": 2, "method": method}
+                )
+                assert r.status_code == 401
+        async with demo.connect(Authorization=f"Bearer {fresh}") as replacement:
+            assert await read(replacement, "SELECT Id FROM Account LIMIT 1")
+
+
+@pytest.mark.parametrize(
+    "tool,args,code,fields",
+    [
+        (QUERY, {"query": 42}, "MALFORMED_QUERY", []),
+        (QUERY, {"query": "DELETE FROM Account"}, "MALFORMED_QUERY", []),
+        (
+            QUERY,
+            {"query": "SELECT Id FROM Account", "extra": True},
+            "INVALID_FIELD",
+            ["extra"],
+        ),
+        (CREATE, {"sobject-name": "Case"}, "REQUIRED_FIELD_MISSING", ["body"]),
+        (CREATE, {"body": {}}, "REQUIRED_FIELD_MISSING", ["sobject-name"]),
+        (CREATE, {"sobject-name": "Case", "body": []}, "INVALID_FIELD", ["body"]),
+        (
+            CREATE,
+            {"sobject-name": "Unknown", "body": {}},
+            "INSUFFICIENT_ACCESS_OR_READONLY",
+            ["sobject-name"],
+        ),
+        (
+            CREATE,
+            {"sobject-name": "Case", "body": {}},
+            "REQUIRED_FIELD_MISSING",
+            ["AccountId"],
+        ),
+    ],
+)
+async def test_input_errors(demo, tool, args, code, fields):
+    """Keep argument and record failures in the same format."""
+    async with demo.connect() as client:
+        failure(await client.call_tool(tool, args), code, fields)
+
+
+@local
+async def test_auth_database_failure(demo, monkeypatch):
+    """Fail closed before parsing any request."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    def unavailable(*args):
+        raise SQLAlchemyError()
+
+    monkeypatch.setattr("wardbook.mcp_server.check_token", unavailable)
+    async with httpx2.AsyncClient(base_url=demo.url) as http:
+        response = await http.post(
+            PATH, headers={"Authorization": f"Bearer {demo.token}"}
+        )
+        assert response.status_code == 503 and not response.content
+
+
+@local
+async def test_private_failure(demo, monkeypatch, caplog):
+    """Even debug logging must keep submitted values and exceptions private."""
+    import logging
+
+    marker = uuid4().hex
+
+    def locked(session, query):
+        raise RuntimeError(query)
+
+    caplog.set_level(logging.DEBUG)
+    async with demo.connect() as client:
+        args = await ticket(
+            client, Subject=marker, SuppliedName=marker, Transcript__c=marker
+        )
+        success(await client.call_tool(CREATE, args))
+        monkeypatch.setattr("wardbook.mcp_server.run_query", locked)
+        result = await client.call_tool(
+            QUERY, {"query": f"SELECT Id FROM Case WHERE Subject='{marker}'"}
+        )
+        message = failure(result, "UNKNOWN_EXCEPTION", [])
+        assert marker not in message and "RuntimeError" not in message
+    log = caplog.text
+    assert "RuntimeError" in log and "test_mcp.py:" in log and "locked" in log
+    if marker in log or demo.token in log:
+        pytest.fail("Submitted data reached a log")
+
+
+@pytest.mark.parametrize(
+    "name,size",
+    [
+        ("AccountId", 18),
+        ("SuppliedName", 80),
+        ("SuppliedEmail", 80),
+        ("Subject", 255),
+        ("Description", 32000),
+        ("Transcript__c", 131072),
+        ("ProductVersion__c", 255),
+        ("Language__c", 255),
+        ("EscalationKey__c", 255),
+        ("EscalationReason__c", 255),
+    ],
+)
+async def test_field_limit(demo, name, size):
+    """Reject each oversized field by name before any further validation."""
+    async with demo.connect() as client:
+        args = await ticket(client, **{name: "x" * (size + 1)})
+        message = failure(await client.call_tool(CREATE, args), "INVALID_FIELD", [name])
+        assert name in message and str(size) in message
+
+
+@pytest.mark.parametrize(
+    "name,value,choices",
+    [
+        ("Type", "Complaint", "Question, Problem"),
+        ("OriginalType__c", "Complaint", "Question, Problem"),
+        ("Product__c", "PACS5", "PACS, RIS, ERP"),
+    ],
+)
+async def test_invalid_choice(demo, name, value, choices):
+    """List valid choices even when the input is longer than any of them."""
+    async with demo.connect() as client:
+        args = await ticket(client, **{name: value})
+        message = failure(await client.call_tool(CREATE, args), "INVALID_FIELD", [name])
+        assert message == f"Choose one of these for {name}: {choices}."
+
+
+async def test_long_chat(demo):
+    """Count CRLF once, count lone CR, and round-trip the full Arabic text."""
+    async with demo.connect() as client:
+        chat = ("س\r\n" * 1999).ljust(131072, "ش")
+        args = await ticket(client, Transcript__c=chat, Subject="é" * 255)
+        number = await saved(client, args, await client.call_tool(CREATE, args))
+        (row,) = await read(
+            client, f"SELECT Transcript__c FROM Case WHERE CaseNumber='{number}'"
+        )
+        assert row["Transcript__c"] == chat
+        for sep in ("\r", "\n", "\r\n"):
+            args = await ticket(client, Transcript__c=("x" + sep) * 2000)
+            message = failure(
+                await client.call_tool(CREATE, args), "INVALID_FIELD", ["Transcript__c"]
+            )
+            assert "2000" in message and "Transcript__c" in message
+
+
+async def test_request_limit(demo):
+    """Bound declared and streamed bodies only after authentication."""
+    data = b"x" * (2 * 1024 * 1024 + 1)
+
+    async def chunks():
+        yield data[:-1]
+        yield data[-1:]
+
+    async with httpx2.AsyncClient(base_url=demo.url, timeout=10) as http:
+        assert (await http.post(PATH, content=data)).status_code == 401
+        for content in (data, chunks()):
+            response = await http.post(
+                PATH,
+                content=content,
+                headers={
+                    "Authorization": f"Bearer {demo.token}",
+                    "Content-Type": "application/json",
+                },
+            )
+            assert response.status_code == 413
+
+
+@local
+async def test_query_limits(demo):
+    """Refuse partial answers and allow an explicit limit at the boundary."""
+    from wardbook.records import create_case
+
+    async with demo.connect() as client:
+        args = await ticket(client)
+    body = args["body"]
+    del body["EscalationKey__c"]
+    with demo.sessions.begin() as db:
+        for index in range(2001):
+            create_case(
+                db, body | {"Transcript__c": "ش" * 131072 if index < 4 else None}
+            )
+    async with demo.connect() as client:
+        where = f" FROM Case WHERE Subject='{body['Subject']}'"
+        for column, count in [("Transcript__c", 3), ("Id", 2000)]:
+            query = "SELECT " + column + where + " ORDER BY CaseNumber"
+            result = await client.call_tool(QUERY, {"query": query})
+            message = failure(result, "MALFORMED_QUERY", [])
+            assert "LIMIT" in message and "conditions" in message
+            assert len(await read(client, query + f" LIMIT {count}")) == count
+
+
+@local
+async def test_no_body_before_auth(demo):
+    """The server must reply without requesting the body from the sender."""
+    async with asyncio.timeout(10):
+        reader, writer = await asyncio.open_connection(
+            "127.0.0.1", int(demo.url.rsplit(":", 1)[1])
+        )
+        try:
+            writer.write(
+                f"POST {PATH} HTTP/1.1\r\nHost: localhost\r\n"
+                "Content-Length: 100\r\nExpect: 100-continue\r\n\r\n".encode()
+            )
+            await writer.drain()
+            assert (await reader.readline()).startswith(b"HTTP/1.1 401 ")
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+
+async def test_stateless(demo):
+    """Even a legacy handshake needs no server-side session."""
+    async with httpx2.AsyncClient(
+        base_url=demo.url,
+        headers={
+            "Authorization": f"Bearer {demo.token}",
+            "Accept": "application/json, text/event-stream",
+        },
+    ) as http:
+        response = await http.post(
+            PATH,
+            json={
+                "jsonrpc": "2.0",
+                "method": "initialize",
+                "id": 1,
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "demo", "version": "1"},
+                },
+            },
+        )
+        assert response.status_code == 200 and "result" in response.json()
+        assert "mcp-session-id" not in response.headers
+
+
+@local
+async def test_database_workers(demo, monkeypatch):
+    """Hold all worker permits, then serve a staff request while another call queues."""
+    from threading import Event
+
+    from wardbook import mcp_server
+
+    original = mcp_server.run_query
+    entered = asyncio.Queue()
+    loop = asyncio.get_running_loop()
+    release = Event()
+
+    def hold(db, query):
+        """Signal arrival from the worker without timing the request."""
+        loop.call_soon_threadsafe(entered.put_nowait, None)
+        assert release.wait(20)
+        return original(db, query)
+
+    monkeypatch.setattr(mcp_server, "run_query", hold)
+    async with demo.connect() as client, httpx2.AsyncClient(base_url=demo.url) as http:
+        tasks = [
+            asyncio.create_task(read(client, "SELECT Id FROM Account LIMIT 1"))
+            for _ in range(5)
+        ]
+        try:
+            async with asyncio.timeout(10):
+                for _ in range(4):
+                    await entered.get()
+                assert (await http.get("/sign-in")).status_code == 200
+                assert entered.empty()
+        finally:
+            release.set()
+            assert all(await asyncio.gather(*tasks))
+
+
+@local
+@pytest.mark.parametrize("demo", ["service.example, internal"], indirect=True)
+async def test_custom_hosts(demo):
+    """A configured list replaces all three defaults."""
+    for host in ("service.example:1234", "internal"):
+        async with demo.connect(Host=host) as client:
+            assert len((await client.list_tools()).tools) == 2
+    async with httpx2.AsyncClient(
+        base_url=demo.url, headers={"Authorization": f"Bearer {demo.token}"}
+    ) as http:
+        for host in ("localhost", "127.0.0.1", "wardbook:8001"):
+            assert (
+                await http.post(PATH, headers={"Host": host}, json={})
+            ).status_code == 421

@@ -27,4 +27,13 @@ Use Streamable HTTP at `http://localhost:8001/platform/mcp/v1/platform/sobject-m
 - `soqlQuery` takes a SOQL `query` to read accounts, assets or tickets.
 - `createSobjectRecord` takes `sobject-name` set to `Case` and a `body` containing ticket fields. Apps cannot update or delete records.
 
+Find the branch with `SELECT Id FROM Account WHERE Name='Nile Crest Hospital' AND Site='Cairo'`. Use its returned `Id` in this Case body. Generate a unique escalation key for each ticket. If the server is busy and returns HTTP 503, retry with the same escalation key.
+
+```json
+{"AccountId":"<branch Id>","Product__c":"PACS","Subject":"Images missing","EscalationKey__c":"<unique key>"}
+```
+
+Requests allow 2 MiB. Queries allow 16,384 characters and return up to 2,000 records or 1 MiB of data, whichever comes first.
+Character limits are 18 for `AccountId`, 80 each for supplied name and email, 255 each for subject, version, language, escalation reason and key, 32,000 for description and 131,072 for chat. Description and chat each allow 2,000 lines.
+
 Set `WARDBOOK_HOSTS` before starting the server to replace the default MCP hosts (`localhost,127.0.0.1,wardbook`). Use comma-separated names without ports. Each name works on any port.

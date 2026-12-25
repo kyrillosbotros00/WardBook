@@ -9,14 +9,17 @@ from contextlib import asynccontextmanager
 from anyio import CapacityLimiter, to_thread
 from mcp import types
 from mcp.server.lowlevel import Server
-from mcp.server.transport_security import TransportSecuritySettings
+from mcp.server.transport_security import (
+    TransportSecurityMiddleware,
+    TransportSecuritySettings,
+)
 from sqlalchemy.exc import SQLAlchemyError
-from starlette.datastructures import Headers
+from starlette.requests import Request
 from starlette.responses import Response
 
 from wardbook.access import check_token
 from wardbook.query import compact_json, run_query
-from wardbook.records import RecordError, create_case
+from wardbook.records import MAX_ERROR_NAME, RecordError, create_case
 
 # The SDK can log whole protocol messages and validation errors.
 logging.getLogger("mcp").setLevel(logging.CRITICAL + 1)
@@ -24,6 +27,7 @@ logging.getLogger("mcp").setLevel(logging.CRITICAL + 1)
 PATH = "/platform/mcp/v1/platform/sobject-mutations"
 REQUEST_BYTES = 2 * 1024 * 1024
 DATABASE_CALLS = 4
+MAX_REQUESTS = 64
 DEFAULT_HOSTS = "localhost,127.0.0.1,wardbook"
 
 
@@ -92,7 +96,9 @@ def validate_arguments(name, args):
             )
     for field in args:
         if field not in required:
-            raise RecordError("INVALID_FIELD", "Unexpected argument.", [field])
+            raise RecordError(
+                "INVALID_FIELD", "Unexpected argument.", [field[:MAX_ERROR_NAME]]
+            )
     if name == "createSobjectRecord":
         if args["sobject-name"] != "Case":
             raise RecordError(
@@ -123,6 +129,7 @@ class Endpoint:
             streamable_http_path=PATH,
             stateless_http=True,
             json_response=True,
+            json_cancel_on_disconnect=True,
             max_request_body_size=REQUEST_BYTES,
             transport_security=self.security,
         )
@@ -176,7 +183,19 @@ class Endpoint:
 
     async def reject(self, scope):
         """Check credentials before the transport reads even one body chunk."""
-        headers = Headers(scope=scope)
+        request = Request(scope)
+        headers = request.headers
+        host = headers.get("host", "")
+        expected = f"{scope['scheme']}://{host}".lower()
+        origins = headers.getlist("origin")
+        if origins and (len(origins) != 1 or origins[0].lower() != expected):
+            return Response(status_code=403)
+        # The SDK also matches its literal ":*" allowlist entries.
+        if host.endswith(":*"):
+            return Response(status_code=421)
+        security = TransportSecurityMiddleware(self.security)
+        if refusal := await security.validate_request(request):
+            return refusal
         auth = headers.getlist("authorization")
         match = len(auth) == 1 and re.fullmatch(
             r"(?i:Bearer) ([A-Za-z0-9_-]+)", auth[0]
@@ -188,13 +207,6 @@ class Endpoint:
                 return Response(status_code=401, headers={"WWW-Authenticate": "Bearer"})
         except SQLAlchemyError:
             return Response(status_code=503)
-        host = headers.get("host", "")
-        # The SDK also matches its literal ":*" allowlist entries.
-        if host.endswith(":*"):
-            return Response(status_code=421)
-        expected = f"{scope['scheme']}://{host}".lower()
-        if any(origin.lower() != expected for origin in headers.getlist("origin")):
-            return Response(status_code=403)
 
 
 class Dispatch:
@@ -203,14 +215,21 @@ class Dispatch:
     def __init__(self, app, endpoint):
         self.staff = app
         self.endpoint = endpoint
+        self.active = 0
 
     async def __call__(self, scope, receive, send):
         if (
-            scope["type"] == "http"
-            and scope["path"] == PATH
-            and scope.get("raw_path", PATH.encode()) == PATH.encode()
+            scope["type"] != "http"
+            or scope["path"] != PATH
+            or scope.get("raw_path", PATH.encode()) != PATH.encode()
         ):
+            return await self.staff(scope, receive, send)
+        if self.active >= MAX_REQUESTS:
+            busy = Response(status_code=503, headers={"Retry-After": "1"})
+            return await busy(scope, receive, send)
+        self.active += 1
+        try:
             target = await self.endpoint.reject(scope) or scope["state"]["mcp_http"]
-        else:
-            target = self.staff
-        await target(scope, receive, send)
+            await target(scope, receive, send)
+        finally:
+            self.active -= 1

@@ -121,15 +121,25 @@ async def read(client, query):
     return rows
 
 
-async def ticket(client, **values):
-    """Build an independent retry group for the Cairo branch."""
+async def cairo_id(client):
+    """Look up the demo branch before creating tickets."""
     (branch,) = await read(
         client,
         "SELECT Id FROM Account WHERE Name='Nile Crest Hospital' AND Site='Cairo'",
     )
+    return branch["Id"]
+
+
+async def ticket(client, **values):
+    """Build an independent retry group for the Cairo branch."""
+    return case_args(await cairo_id(client), **values)
+
+
+def case_args(account_id, **values):
+    """Give each ticket its own subject and retry key."""
     key = uuid4().hex
     body = {
-        "AccountId": branch["Id"],
+        "AccountId": account_id,
         "Product__c": "PACS",
         "Subject": f"Demo {key}",
         "EscalationKey__c": key,
@@ -707,3 +717,213 @@ async def test_custom_hosts(demo):
             assert (
                 await http.post(PATH, headers={"Host": host}, json={})
             ).status_code == 421
+
+
+@pytest.mark.parametrize(
+    "name,value,hint,example",
+    [
+        ("Name", "123", "text in quotes", "'Cairo'"),
+        ("ContractEndDate__c", "'2030-02-01'", "date without quotes", "2030-02-01"),
+        (
+            "CreatedDate",
+            "'2030-02-01T12:00:00Z'",
+            "time without quotes",
+            "2030-02-01T12:00:00Z",
+        ),
+        ("ContractActive__c", "'true'", "true or false without quotes", "true"),
+    ],
+)
+async def test_value_help(demo, name, value, hint, example):
+    """Give a usable example for each SOQL literal type."""
+    async with demo.connect() as client:
+        query = f"SELECT Id FROM Account WHERE {name}={value}"
+        message = failure(
+            await client.call_tool(QUERY, {"query": query}), "INVALID_FIELD", [name]
+        )
+        assert hint in message and example in message
+        await read(client, f"SELECT Id FROM Account WHERE {name}={example}")
+
+
+@pytest.mark.parametrize("extra", [False, True])
+async def test_error_name(demo, extra):
+    """Keep reflected field and argument names small."""
+    async with demo.connect() as client:
+        args = await ticket(client)
+        name = "x" * (1024 * 1024)
+        (args if extra else args["body"])[name] = "value"
+        result = await client.call_tool(CREATE, args)
+        assert len(result.content[0].text) < 512
+        failure(result, "INVALID_FIELD", [name[:60]])
+
+
+@pytest.mark.parametrize("kind", ["foreign", "repeated", "host"])
+async def test_headers_before_token(demo, kind):
+    """Reject invalid routing headers even with missing or wrong credentials."""
+    headers = {
+        "foreign": [("Origin", "https://other.example")],
+        "repeated": [("Origin", demo.url)] * 2,
+        "host": [("Host", "other.example")],
+    }[kind]
+    async with bounded_http(base_url=demo.url) as http:
+        for auth in [[], [("Authorization", f"Bearer {secrets.token_urlsafe()}")]]:
+            response = await http.post(PATH, headers=headers + auth, json={})
+            assert response.status_code == (421 if kind == "host" else 403)
+
+
+async def test_description_lines(demo):
+    """Count line endings just like the transcript and the ticket page."""
+    async with demo.connect() as client:
+        text = "x\r\n" * 1999
+        args = await ticket(client, Description=text)
+        await saved(client, args, await client.call_tool(CREATE, args))
+        for sep in ("\r", "\n", "\r\n"):
+            args = await ticket(client, Description=text + "x" + sep)
+            message = failure(
+                await client.call_tool(CREATE, args), "INVALID_FIELD", ["Description"]
+            )
+            assert "2000" in message and "Description" in message
+
+
+async def test_forty_clients(demo):
+    """Create and verify forty distinct tickets concurrently without retries."""
+    async with demo.connect() as client:
+        account_id = await cairo_id(client)
+
+    async def submit():
+        """Use a fresh SDK connection for each independent ticket."""
+        args = case_args(account_id)
+        async with demo.connect() as client:
+            result = await client.call_tool(CREATE, args)
+            return await saved(client, args, result)
+
+    async with asyncio.timeout(45):
+        results = await asyncio.gather(
+            *(submit() for _ in range(40)), return_exceptions=True
+        )
+    numbers = [number for number in results if isinstance(number, str)]
+    assert len(numbers) == 40
+    assert len(set(numbers)) == 40
+
+
+@local
+async def test_request_capacity(demo):
+    """Hold uploads before their bodies, disconnect one and reuse its slot."""
+    writers = []
+    async with asyncio.timeout(20), bounded_http(base_url=demo.url) as http:
+        try:
+            for _ in range(64):
+                reader, writer = await asyncio.open_connection(
+                    "127.0.0.1", int(demo.url.rsplit(":", 1)[1])
+                )
+                writers.append(writer)
+                writer.write(
+                    (
+                        f"POST {PATH} HTTP/1.1\r\nHost: localhost\r\n"
+                        f"Authorization: Bearer {demo.token}\r\n"
+                        "Content-Length: 100\r\nExpect: 100-continue\r\n\r\n"
+                    ).encode()
+                )
+                await writer.drain()
+                assert (await reader.readline()).startswith(b"HTTP/1.1 100 ")
+            assert (await http.get("/sign-in")).status_code == 200
+            response = await http.post(PATH)
+            assert (
+                response.status_code == 503 and int(response.headers["retry-after"]) > 0
+            )
+            writers.pop().close()
+            while (response := await http.post(PATH)).status_code == 503:
+                await asyncio.sleep(0)
+            assert response.status_code == 401
+            assert (await http.post(PATH)).status_code == 401
+        finally:
+            for writer in writers:
+                writer.close()
+        async with demo.connect() as client:
+            assert len((await client.list_tools()).tools) == 2
+
+
+@local
+async def test_disconnect_during_create(demo, monkeypatch):
+    """The SDK notices a closed connection while the worker finishes its transaction."""
+    from threading import Event
+
+    from wardbook import mcp_server
+
+    async with demo.connect() as client:
+        args = await ticket(client)
+    loop = asyncio.get_running_loop()
+    saving = asyncio.Event()
+    finished = asyncio.Event()
+    disconnected = Event()
+    create = mcp_server.create_case
+    dispatch = mcp_server.Dispatch.__call__
+
+    def pause_before_commit(db, body):
+        case = create(db, body)
+        loop.call_soon_threadsafe(saving.set)
+        disconnected.wait(10)
+        return case
+
+    async def observe(self, scope, receive, send):
+        async def watch():
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                disconnected.set()
+            return message
+
+        try:
+            await dispatch(self, scope, watch, send)
+        finally:
+            loop.call_soon_threadsafe(finished.set)
+
+    version = "2026-07-28"
+    meta = {
+        "io.modelcontextprotocol/protocolVersion": version,
+        "io.modelcontextprotocol/clientInfo": {"name": "demo", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+    data = json.dumps(
+        {
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "id": 1,
+            "params": {"_meta": meta, "name": CREATE, "arguments": args},
+        }
+    ).encode()
+    async with asyncio.timeout(20):
+        with monkeypatch.context() as patch:
+            patch.setattr(mcp_server, "create_case", pause_before_commit)
+            patch.setattr(mcp_server.Dispatch, "__call__", observe)
+            _, writer = await asyncio.open_connection(
+                "127.0.0.1", int(demo.url.rsplit(":", 1)[1])
+            )
+            try:
+                writer.write(
+                    (
+                        f"POST {PATH} HTTP/1.1\r\nHost: localhost\r\n"
+                        f"Authorization: Bearer {demo.token}\r\nMcp-Protocol-Version: {version}\r\n"
+                        f"Mcp-Method: tools/call\r\nMcp-Name: {CREATE}\r\n"
+                        "Content-Type: application/json\r\nAccept: application/json\r\n"
+                        f"Content-Length: {len(data)}\r\n\r\n"
+                    ).encode()
+                    + data
+                )
+                await writer.drain()
+                await saving.wait()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+            await finished.wait()
+            assert disconnected.is_set()
+        async with demo.connect() as client:
+            failure(
+                await client.call_tool(CREATE, args),
+                "DUPLICATE_VALUE",
+                ["EscalationKey__c"],
+            )
+            key = args["body"]["EscalationKey__c"]
+            (row,) = await read(
+                client,
+                f"SELECT Subject,Status FROM Case WHERE EscalationKey__c='{key}'",
+            )
+            assert row["Subject"] == args["body"]["Subject"] and row["Status"] == "Open"

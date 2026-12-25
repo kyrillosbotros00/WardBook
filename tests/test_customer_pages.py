@@ -161,8 +161,9 @@ def test_large_form(staff):
 def test_create_active_profile(profile):
     """Display the saved branch, calculated zone and active contract."""
     assert profile.status_code == 200
-    assert "École St. John's" in unescape(profile.text)
-    assert "Main" in profile.text
+    heading = re.search(r"<h1[^>]*>(.*?)</h1>", profile.text, re.DOTALL)[1]
+    names = re.findall(r'<bdi dir="auto">([^<]+)</bdi>', heading)
+    assert [unescape(name) for name in names] == ["École St. John's", "Main"]
     assert "France (Zone 2)" in profile.text
     assert "Active" in profile.text
 
@@ -229,22 +230,37 @@ def product(client, page, action="add", **fields):
     )
 
 
+def assert_products(page, **expected):
+    """Match each displayed name and version before the closed edit form."""
+    rows = re.findall(
+        r'<div class="product">\s*<span>([^<]+)</span>\s*'
+        r'<strong dir="auto">([^<]*)</strong>',
+        page.text,
+    )
+    assert sorted(rows) == sorted(expected.items())
+    assert page.text.count('<div class="product">') == len(expected)
+
+
 def test_product_lifecycle(editor, profile):
     """Show each installation, a correction and removal."""
     pacs = product(editor, profile, Product__c="PACS", Version__c="5.0.3.1123")
-    assert "5.0.3.1123" in pacs.text
+    assert_products(pacs, PACS="5.0.3.1123")
     both = product(editor, pacs, Product__c="RIS", Version__c="")
-    assert ">unknown<" in both.text
+    assert_products(both, PACS="5.0.3.1123", RIS="unknown")
     updated = product(editor, both, "change", Product__c="PACS", Version__c="6.0")
-    assert "6.0" in updated.text and "5.0.3.1123" not in updated.text
+    assert_products(updated, PACS="6.0", RIS="unknown")
+    assert "5.0.3.1123" not in updated.text
     removed = product(editor, updated, "remove", Product__c="RIS")
-    assert "unknown" not in removed.text and "6.0" in removed.text
+    assert_products(removed, PACS="6.0")
+    assert "unknown" not in removed.text
 
 
 def test_available_products(editor, profile):
     """Offer only missing products."""
     page = product(editor, profile, Product__c="PACS")
     assert re.findall('<option value="([^"]+)"', page.text) == ["RIS", "ERP"]
+    assert '<option value="RIS">RIS</option>' in page.text
+    assert '<option value="ERP">ERP</option>' in page.text
 
 
 def test_stale_product(editor, profile):

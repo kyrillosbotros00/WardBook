@@ -14,6 +14,7 @@ from sqlalchemy import (
     UniqueConstraint,
     create_engine,
     event,
+    inspect,
     select,
 )
 from sqlalchemy.orm import (
@@ -93,6 +94,11 @@ def open_database(database: Path, country_file: Path = COUNTRIES) -> sessionmake
         connection = session.connection()
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         Base.metadata.create_all(connection)
+        columns = inspect(connection).get_columns("Account")
+        if not any(column["name"] == "ConcurrentUsers__c" for column in columns):
+            connection.exec_driver_sql(
+                "ALTER TABLE Account ADD COLUMN ConcurrentUsers__c INTEGER"
+            )
         for country in session.scalars(select(Country)):
             if country.Name in zones:
                 country.Zone = zones.pop(country.Name)
@@ -134,6 +140,7 @@ class Account(Base):
     _branch_key: Mapped[str] = mapped_column(unique=True)
     BillingCountry: Mapped[str] = mapped_column(ForeignKey("Country.Name"))
     ContractEndDate__c: Mapped[date]
+    ConcurrentUsers__c: Mapped[int | None]
     assets: Mapped[list[Asset]] = relationship(cascade="all, delete-orphan")
 
     @property

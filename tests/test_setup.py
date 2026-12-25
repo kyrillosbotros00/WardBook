@@ -3,12 +3,14 @@
 import os
 import secrets
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
+from threading import Barrier
 
 import pytest
 from argon2 import PasswordHasher
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 
 from wardbook.access import check_password, check_token, new_token
 from wardbook.models import (
@@ -350,3 +352,44 @@ def test_only_hashes_in_database(tmp_path):
             session.get(AppToken, "agents").token_hash
             == sha256(token.encode()).hexdigest()
         )
+
+
+def test_upgrade_populated_database(tmp_path):
+    """Two startup writers preserve all old rows and add one nullable column."""
+    path = tmp_path / "old.db"
+
+    def snapshot(connection):
+        """Compare every pre-upgrade value in insertion order."""
+        return [
+            connection.exec_driver_sql(f'SELECT * FROM "{table}" ORDER BY rowid').all()
+            for table in ("Account", "Asset", "Case", "Country", "Staff", "AppToken")
+        ]
+
+    with open_database(path).begin() as db:
+        load_demo(db, secrets.token_urlsafe())
+        new_token(db, "agents")
+        db.flush()
+        connection = db.connection()
+        columns = inspect(connection).get_columns("Account")
+        if any(c["name"] == "ConcurrentUsers__c" for c in columns):
+            connection.exec_driver_sql(
+                "ALTER TABLE Account DROP COLUMN ConcurrentUsers__c"
+            )
+        accounts, *others = snapshot(connection)
+        assert len(accounts) == 7 and all(others)
+
+    ready = Barrier(2)
+
+    def reopen(_):
+        """Inspect the file after each independent startup."""
+        ready.wait()
+        with open_database(path)() as db:
+            columns = inspect(db.connection()).get_columns("Account")
+            column = next(c for c in columns if c["name"] == "ConcurrentUsers__c")
+            assert column["nullable"] and column["type"].python_type is int
+            return snapshot(db.connection())
+
+    with ThreadPoolExecutor(2) as pool:
+        for rows in pool.map(reopen, range(2)):
+            assert rows[0] == [(*account, None) for account in accounts]
+            assert rows[1:] == others

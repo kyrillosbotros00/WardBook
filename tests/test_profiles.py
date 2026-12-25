@@ -449,3 +449,40 @@ def test_interrupted_save_preserves_caller_transaction(saved_asset):
             raise KeyboardInterrupt
     with sessions() as session:
         assert session.get(Asset, asset_id).Version__c == "5.1"
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [(1, 1), (1000000, 1000000), (" 025 ", 25), (" ", None), (None, None)],
+)
+def test_concurrent_users(session, fields, value, expected):
+    """Read normalized form text and direct integer inputs back from SQLite."""
+    account = save_account(session, dict(fields, ConcurrentUsers__c=value))
+    session.refresh(account)
+    assert account.ConcurrentUsers__c == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        0,
+        -5,
+        2.5,
+        25.0,
+        True,
+        False,
+        "many",
+        "٢٥",
+        1000001,
+        "1,000",
+        pytest.param("9" * 5000, id="long"),
+    ],
+)
+def test_invalid_concurrent_users(session, fields, value):
+    """Refuse invalid counts before writing any profile."""
+    with pytest.raises(RecordError) as error:
+        save_account(session, dict(fields, ConcurrentUsers__c=value))
+    assert error.value.code == "INVALID_FIELD"
+    assert error.value.fields == ["ConcurrentUsers__c"]
+    assert error.value.message == "Enter a whole number from 1 to 1,000,000."
+    assert session.scalar(select(Account)) is None

@@ -92,6 +92,7 @@ def _concurrent_users(value) -> int | None:
         value = value.strip()
         if not value:
             return None
+        value = value.lstrip("0") or "0"
         if re.fullmatch(r"[0-9]{1,7}", value):
             value = int(value)
     if value is None or (type(value) is int and 1 <= value <= 1_000_000):

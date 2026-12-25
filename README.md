@@ -4,7 +4,7 @@ WardBook manages customer profiles and support tickets. Staff use the browser. M
 
 A customer can have several branches. Each profile describes one branch and lists its installed products. Each branch can have one version per product. Leave the version blank when it is unknown.
 
-Tickets go to the support team for the product and the branch’s current zone. Closing a ticket requires a resolution.
+Sign-in opens your team’s tickets. The ticket’s product and the branch’s current zone determine the team. Filter by product, zone or status to see other teams. Each profile links to its branch’s tickets. Closing a ticket requires a resolution.
 
 The query reader supports SOQL SELECT on Account, Asset and Case, with AND conditions, one ORDER BY and one LIMIT. Assets and tickets can include account fields such as `Account.Name`.
 

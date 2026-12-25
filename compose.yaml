@@ -1,0 +1,16 @@
+name: wardbook
+
+services:
+  wardbook:
+    build: .
+    ports:
+      - "127.0.0.1:8001:8001"
+    volumes:
+      - data:/data
+    environment:
+      WARDBOOK_DATA: /data
+      WARDBOOK_HOSTS:
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-127.0.0.1}
+
+volumes:
+  data:

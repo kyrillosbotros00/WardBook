@@ -52,7 +52,7 @@ In the design's build order, tasks 1 to 4 are step 1, tasks 5 and 6 are step 2, 
 | `src/wardbook/web.py`, `templates/`, `static/style.css` | The five pages | 5, 6 |
 | `src/wardbook/query.py` | Reads the text of a query | 7 |
 | `src/wardbook/mcp_server.py` | The two tools and the token check | 8 |
-| `Dockerfile`, `compose.yaml`, `README.md` | Starting it anywhere | 9 |
+| `Dockerfile`, `compose.yaml`, `README.md`, `docs/operating.md` | Starting it anywhere | 9 |
 
 ## Review Focus
 
@@ -383,14 +383,14 @@ With an address, a token and the demo password in the settings `WARDBOOK_URL`, `
 
 ## Task 9: Container and README
 
-**Files:** create `Dockerfile`, `compose.yaml`, `.dockerignore`. Write `README.md`.
+**Files:** create `Dockerfile`, `compose.yaml`, `.dockerignore`, `docs/operating.md`. Write `README.md`.
 
 **Decisions**
 
 - Built from the official uv image for Python 3.14, `ghcr.io/astral-sh/uv:python3.14-trixie-slim`, with the exact locked versions and without the test tools. It runs as a normal user, not as root.
 - The service is called `wardbook`, the name the other two products will use. It listens on port 8001.
 - The database sits on a named volume, so it survives restarts and updates.
-- The README fits on one page: what WardBook is, how to start it, the first setup, the MCP address, how to run the tests, and that real use needs HTTPS in front.
+- The README fits on one page: what WardBook is, how to start it, the first setup, the MCP address, how to run the tests, and that real use needs HTTPS in front. The details for running it, such as backup and HTTPS, are in `docs/operating.md`.
 
 **Checks**
 
@@ -403,9 +403,9 @@ With an address, a token and the demo password in the settings `WARDBOOK_URL`, `
 | Call the MCP address from a second container, by the name `wardbook` | Accepted |
 | Copy the project to an empty folder and follow the README | It works without extra steps |
 
-- [ ] Write the files
-- [ ] Run every check in the table
-- [ ] Commit "feat: container and README"
+- [x] Write the files
+- [x] Run every check in the table
+- [x] Commit "feat: container and README"
 
 ## Task 10: Concurrent users
 

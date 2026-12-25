@@ -12,4 +12,14 @@
 !src/wardbook/web.py
 !src/wardbook/countries.csv
 !src/wardbook/static/style.css
-!src/wardbook/templates/*.html
+!src/wardbook/templates/add_product.html
+!src/wardbook/templates/base.html
+!src/wardbook/templates/contract.html
+!src/wardbook/templates/customer_form.html
+!src/wardbook/templates/customers.html
+!src/wardbook/templates/error.html
+!src/wardbook/templates/login.html
+!src/wardbook/templates/profile.html
+!src/wardbook/templates/ticket.html
+!src/wardbook/templates/ticket_rows.html
+!src/wardbook/templates/tickets.html

@@ -191,7 +191,13 @@ def main() -> None:
 
             from wardbook.web import create_app
 
-            uvicorn.run(create_app(folder), host="0.0.0.0", port=8001, access_log=False)
+            uvicorn.run(
+                create_app(folder),
+                host="0.0.0.0",
+                port=8001,
+                access_log=False,
+                timeout_graceful_shutdown=5,
+            )
             return
         sessions = open_database(folder / "wardbook.db")
         with sessions.begin() as session:

@@ -27,7 +27,7 @@ Use Streamable HTTP at `http://localhost:8001/platform/mcp/v1/platform/sobject-m
 - `soqlQuery` takes a SOQL `query` to read accounts, assets or tickets.
 - `createSobjectRecord` takes `sobject-name` set to `Case` and a `body` containing ticket fields. Apps cannot update or delete records.
 
-Find the branch with `SELECT Id FROM Account WHERE Name='Nile Crest Hospital' AND Site='Cairo'`. Use its returned `Id` in this Case body. Generate a unique escalation key for each ticket. If the server is busy and returns HTTP 503, retry with the same escalation key.
+Find the branch with `SELECT Id FROM Account WHERE Name='Nile Crest Hospital' AND Site='Cairo'`. Use its returned `Id` in this Case body. Generate a unique escalation key for each ticket. If a create call ends without an answer because the server is busy or the connection breaks, send it again with the same escalation key. On retry, `DUPLICATE_VALUE` means the first call saved the ticket.
 
 ```json
 {"AccountId":"<branch Id>","Product__c":"PACS","Subject":"Images missing","EscalationKey__c":"<unique key>"}

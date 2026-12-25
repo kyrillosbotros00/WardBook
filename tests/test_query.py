@@ -590,3 +590,75 @@ def test_retry_preserves_original_ticket(session, cairo):
     assert row["Id"] == original.Id
     assert row["Subject"] == "Original"
     assert row["EscalationKey__c"] == " École "
+
+
+def test_demo_users(demo):
+    """Match each branch to its numeric capacity, including the unknown one."""
+    rows = run_query(demo, "SELECT BillingCountry, ConcurrentUsers__c FROM Account")[
+        "records"
+    ]
+    assert {r["BillingCountry"]: r["ConcurrentUsers__c"] for r in rows} == {
+        "Egypt": 120,
+        "United Arab Emirates": 45,
+        "France": 30,
+        "United States": 80,
+        "Lebanon": None,
+        "Kenya": 12,
+        "Australia": 15,
+    }
+
+
+def test_users_filter_and_order(demo):
+    """Compare and sort by number, with 120 after 80."""
+    rows = run_query(
+        demo,
+        "SELECT Name, Site FROM Account WHERE ConcurrentUsers__c > 30 ORDER BY ConcurrentUsers__c",
+    )["records"]
+    assert [(r["Name"], r["Site"]) for r in rows] == [
+        ("Nile Crest Hospital", "Dubai"),
+        ("Cedarfall General", "Main"),
+        ("Nile Crest Hospital", "Cairo"),
+    ]
+
+
+def test_users_inequality(demo):
+    """Keep unknown counts when excluding a particular number."""
+    rows = run_query(
+        demo,
+        "SELECT ConcurrentUsers__c FROM Account WHERE ConcurrentUsers__c != 30 ORDER BY ConcurrentUsers__c",
+    )["records"]
+    assert [r["ConcurrentUsers__c"] for r in rows] == [None, 12, 15, 45, 80, 120]
+
+
+@pytest.mark.parametrize("source, count", [("Asset", 2), ("Case", 1)])
+def test_parent_users(demo, source, count):
+    """Read Dubai's capacity through both parent joins."""
+    rows = run_query(
+        demo,
+        f"SELECT Account.ConcurrentUsers__c FROM {source} WHERE Account.ConcurrentUsers__c = 45",
+    )["records"]
+    assert [r["Account"]["ConcurrentUsers__c"] for r in rows] == [45] * count
+
+
+@pytest.mark.parametrize(
+    "literal",
+    [
+        "'many'",
+        "'25'",
+        "2.5",
+        "true",
+        "9223372036854775808",
+        "-9223372036854775809",
+        pytest.param("9" * 5000, id="long"),
+    ],
+)
+def test_invalid_users_literal(demo, literal):
+    """Explain the numeric syntax before binding invalid or oversized integers."""
+    with pytest.raises(RecordError) as error:
+        run_query(demo, f"SELECT Id FROM Account WHERE ConcurrentUsers__c = {literal}")
+    assert error.value.code == "INVALID_FIELD"
+    assert error.value.fields == ["ConcurrentUsers__c"]
+    assert "whole number without quotes" in error.value.message
+    assert "30" in error.value.message
+    if len(literal) >= 19:
+        assert "too large" in error.value.message

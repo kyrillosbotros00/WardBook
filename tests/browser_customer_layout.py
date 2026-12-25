@@ -21,7 +21,9 @@ def profile_page(tmp_path, fields):
         account = save_account(db, fields)
         add_asset(db, account, "PACS", "5.0")
         path = f"/customers/{account.Id}"
-    with TestClient(create_app(tmp_path)) as client:
+    with TestClient(
+        create_app(tmp_path), headers={"Origin": "http://testserver"}
+    ) as client:
         client.post("/sign-in", data={"username": "pacs2", "password": password})
         html = client.get(path).text
         css = client.get("/static/style.css").text
@@ -34,24 +36,92 @@ def profile_page(tmp_path, fields):
         browser.close()
 
 
-def test_edit_stays_put(profile_page):
+@pytest.mark.parametrize("width", [390, 560, 736, 737, 1280])
+def test_edit_stays_put(profile_page, width):
     """Opening the editor must leave its trigger under the pointer."""
-    profile_page.set_viewport_size({"width": 1280, "height": 780})
+    profile_page.set_viewport_size({"width": width, "height": 780})
     edit = profile_page.locator(".product summary")
     before = edit.bounding_box()
     edit.click()
     assert profile_page.locator(".product input[name=Version__c]").is_visible()
     assert edit.bounding_box() == before
+    edit.click()
+    assert not profile_page.locator(".product input[name=Version__c]").is_visible()
 
 
-def test_separator_stays_with_customer(profile_page):
+@pytest.mark.parametrize("width", [390, 560, 736, 737, 1280])
+def test_separator_stays_with_customer(profile_page, width):
     """The separator cannot start a line on the narrow profile."""
-    profile_page.set_viewport_size({"width": 390, "height": 780})
-    assert profile_page.locator("h1").evaluate("""heading => {
-        const text = heading.childNodes[1];
-        const dot = text.data.indexOf('·');
-        const range = document.createRange();
-        range.setStart(text, dot);
-        range.setEnd(text, dot + 1);
-        return range.getBoundingClientRect().left > heading.getBoundingClientRect().left + 1;
-    }""")
+    profile_page.set_viewport_size({"width": width, "height": 780})
+    heading = profile_page.locator("h1")
+    for name, branch in (("Nile Crest Hospital", "Cairo"), ("W" * 120, "Main")):
+        lines = heading.evaluate(
+            """(heading, [name, branch]) => {
+            const [customer, site] = heading.querySelectorAll("bdi");
+            customer.textContent = name;
+            site.textContent = branch;
+            const text = customer.nextSibling.firstChild;
+            const dot = text.data.indexOf('·');
+            const range = document.createRange();
+            range.selectNodeContents(customer);
+            const last = Array.from(range.getClientRects()).at(-1);
+            range.setStart(text, dot);
+            range.setEnd(text, dot + 1);
+            return [last.top, range.getBoundingClientRect().top];
+        }""",
+            [name, branch],
+        )
+        assert lines[0] == lines[1]
+        assert profile_page.evaluate(
+            "document.documentElement.scrollWidth <= innerWidth"
+        )
+
+
+@pytest.mark.parametrize("width", [390, 560, 736, 737, 1280])
+def test_customer_words_stay_whole(profile_page, width):
+    """Compare the first and last letter of every word that fits a line."""
+    profile_page.set_viewport_size({"width": width, "height": 780})
+    split = []
+    for name in (
+        "Alexandria University Children Hospital",
+        "École Internationale Française du Caire Nouveau",
+        "مستشفى النيل التخصصي للأطفال بالإسكندرية",
+        "W" * 120,
+    ):
+        split.extend(
+            profile_page.locator("h1").evaluate(
+                r"""(heading, name) => {
+                const [customer, site] = heading.querySelectorAll('bdi');
+                customer.textContent = name;
+                site.textContent = 'Main';
+                const range = document.createRange();
+                function line(node, index) {
+                    range.setStart(node, index);
+                    range.setEnd(node, index + 1);
+                    return range.getBoundingClientRect().top;
+                }
+                const measure = document.createElement('span');
+                measure.style.cssText = 'position:absolute; white-space:nowrap';
+                heading.append(measure);
+                const broken = [];
+                for (const match of name.matchAll(/\S+/g)) {
+                    measure.textContent = match[0];
+                    if (measure.offsetWidth <= heading.clientWidth &&
+                        line(customer.firstChild, match.index) !==
+                        line(customer.firstChild, match.index + match[0].length - 1))
+                        broken.push(match[0]);
+                }
+                measure.remove();
+                const separator = customer.nextSibling.firstChild;
+                if (line(customer.firstChild, name.length - 1) !==
+                    line(separator, separator.data.indexOf('·')))
+                    broken.push(name + ' ·');
+                return broken;
+            }""",
+                name,
+            )
+        )
+        assert profile_page.evaluate(
+            "document.documentElement.scrollWidth <= innerWidth"
+        )
+    assert not split

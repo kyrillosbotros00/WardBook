@@ -23,7 +23,10 @@ main { padding-block: 2rem; }
 .heading { justify-content: space-between; border-bottom: 2px solid; padding-bottom: 1rem; }
 .heading a { align-self: baseline; }
 .heading a, time { white-space: nowrap; }
-h1 { text-wrap: balance; font-size: 1.625rem; font-weight: 500; line-height: 1.3; }
+.branch-name { padding-inline-end: .8em; }
+.separator { display: inline-block; width: 0; white-space: nowrap; }
+.separator + bdi { margin-inline-start: .8em; }
+h1 { font-size: 1.625rem; font-weight: 500; line-height: 1.3; }
 a, summary, .plain {
   color: var(--blue);
   text-decoration: underline;
@@ -65,11 +68,9 @@ dt { font-size: .875rem; }
 dd strong { font-size: 1.25rem; font-variant-numeric: tabular-nums; }
 .product { grid-template-columns: 4rem 1fr auto auto; border-bottom: 2px solid var(--wash); }
 .product form:last-child { grid-column: 4; grid-row: 1; }
-@media (width > 46rem) {
-  .product details { display: contents; }
-  .product summary { grid-column: 3; grid-row: 1; }
-  .product details::details-content, .product .sheet { grid-column: 1 / -1; }
-}
+.product details { display: contents; }
+.product summary { grid-column: 3; grid-row: 1; }
+.product details::details-content, .product .sheet { grid-column: 1 / -1; }
 summary { list-style: none; width: fit-content; padding-block: .625rem; }
 details .sheet { background: var(--wash); padding: 1rem; margin-bottom: 1rem; }
 @media (max-width: 46rem) {
@@ -80,6 +81,5 @@ details .sheet { background: var(--wash); padding: 1rem; margin-bottom: 1rem; }
   .product { grid-template-columns: 3.5rem 1fr auto auto; gap: .5rem; }
   .product strong { grid-column: 2 / -1; }
   .product form:last-child { grid-row: 2; }
-  .product details { grid-column: 2 / 4; }
-  .product details[open] { grid-column: 1 / -1; grid-row: 2; }
+  .product summary { grid-column: 2 / 4; grid-row: 2; }
 }

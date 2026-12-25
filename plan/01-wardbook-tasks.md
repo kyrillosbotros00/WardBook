@@ -12,7 +12,7 @@
 
 **Status:** ready for your review. Nothing is built. This file has no code: tests are described in words, with exact values.
 
-## The nine tasks
+## The ten tasks
 
 | # | Task | When it is done, you can |
 |---|---|---|
@@ -25,8 +25,9 @@
 | 7 | Query reader | Ask for records the way Salesforce does |
 | 8 | MCP server | Connect a real MCP client |
 | 9 | Container and README | Start everything with one command |
+| 10 | Concurrent users | Record how many people can use the products at a branch at the same time |
 
-In the design's build order, tasks 1 to 4 are step 1, tasks 5 and 6 are step 2, tasks 7 and 8 are step 3, and task 9 is step 4.
+In the design's build order, tasks 1 to 4 are step 1, tasks 5 and 6 are step 2, tasks 7 and 8 are step 3, and task 9 is step 4. The owner added task 10 on 25 December 2026. It is built before task 9, so the container includes it.
 
 ## Global Constraints
 
@@ -405,6 +406,40 @@ With an address, a token and the demo password in the settings `WARDBOOK_URL`, `
 - [ ] Write the files
 - [ ] Run every check in the table
 - [ ] Commit "feat: container and README"
+
+## Task 10: Concurrent users
+
+Built before task 9.
+
+**Files:** extend `models.py`, `records.py`, `web.py`, `query.py`, `setup.py`, `customer_form.html`, `profile.html` and their tests.
+
+**Decisions**
+
+- `ConcurrentUsers__c` on `Account` is optional and holds one number for each profile. The page calls it "Concurrent users", and shows "unknown" when it is empty.
+- Only the digits 0 to 9 count, as for versions. Spaces around the number are removed.
+- A database from before this task gets the new column when WardBook opens it. The records in it stay as they are.
+- `soqlQuery` reads and compares it as a number. Apps still can't change a profile.
+- The demo customers have the numbers in the design's section 8.
+
+**Tests**
+
+| Do | Expect |
+|---|---|
+| Add a customer with 25 concurrent users | The profile shows 25, also after a restart |
+| Add a customer and leave the field empty | Saved. The profile shows "unknown" |
+| Edit a profile from 25 to 40, then empty the field | The profile shows 40, then "unknown" |
+| Enter 0, -5, 2.5, "many", "٢٥" or 1000001 | `INVALID_FIELD` on `ConcurrentUsers__c`: "Enter a whole number from 1 to 1,000,000." The typed value stays in the form, and the saved number doesn't change |
+| Enter 1, then 1000000 | Both saved |
+| Two people edit the same profile, and the first one changes this number | The second save is refused, as for the other fields |
+| Query `ConcurrentUsers__c` of the Cairo and the Beirut branch | 120 and null |
+| Query the accounts with `ConcurrentUsers__c > 30` | Cairo, Dubai and Cedarfall |
+| Query `ConcurrentUsers__c = 'many'` | `INVALID_FIELD`, and the message shows how to write a number |
+| Open a database that was made before this task, twice | It opens, every record is still there, and the field is empty |
+| Look at the form and the profile at 390 and 1280 pixels wide | The field fits and can be read |
+
+- [ ] Write the tests and see them fail
+- [ ] Add the field to the table, the rules, the pages, the query reader and the demo data
+- [ ] See the tests pass, then commit "feat: concurrent users"
 
 ---
 

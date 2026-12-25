@@ -1,0 +1,11 @@
+<ul class="tickets">
+  {% for case in cases %}
+  <li>
+    <a href="/tickets/{{ case.CaseNumber }}">{{ case.CaseNumber }} <bdi dir="auto">{{ case.Subject }}</bdi></a>
+    {% if not account %}
+    <span><bdi dir="auto">{{ case.account.Name }}</bdi> · <bdi dir="auto">{{ case.account.Site }}</bdi></span>
+    {% endif %}
+    <strong class="status">{{ case.Status }}</strong>
+  </li>
+  {% endfor %}
+</ul>

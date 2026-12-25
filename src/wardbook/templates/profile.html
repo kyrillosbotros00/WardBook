@@ -46,5 +46,13 @@
       {% include "add_product.html" %}
     {% endif %}
   </dd>
+  <dt>Tickets</dt>
+  <dd>
+    {% if cases %}
+      {% include "ticket_rows.html" %}
+    {% else %}
+      No tickets for this branch. <a href="/tickets">View team tickets</a>
+    {% endif %}
+  </dd>
 </dl>
 {% endblock %}

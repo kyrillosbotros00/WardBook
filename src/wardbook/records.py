@@ -11,6 +11,8 @@ from sqlalchemy.orm import Session, joinedload
 
 from wardbook.models import Account, Asset, Case, Country
 
+MAX_ERROR_NAME = 60
+
 
 class RecordError(Exception):
     """Explain which fields prevented a save."""
@@ -154,7 +156,7 @@ CASE_CHOICES = {
 }
 
 
-MAX_CHAT_LINES = 2000
+MAX_TEXT_LINES = 2000
 SHORT_TEXT = 255
 CASE_LENGTHS = {
     "AccountId": 18,
@@ -180,10 +182,13 @@ def _check_text(field: str, value: str, label: str | None = None) -> None:
         raise RecordError(
             "INVALID_FIELD", f"{field} allows at most {limit} characters.", [field]
         )
-    if field == "Transcript__c" and len(re.findall(r"\r\n?|\n", value)) >= MAX_CHAT_LINES:
+    if (
+        field in ("Description", "Transcript__c")
+        and len(re.findall(r"\r\n?|\n", value)) >= MAX_TEXT_LINES
+    ):
         raise RecordError(
             "INVALID_FIELD",
-            f"{field} allows at most {MAX_CHAT_LINES} lines.",
+            f"{field} allows at most {MAX_TEXT_LINES} lines.",
             [field],
         )
     try:
@@ -211,6 +216,7 @@ def _check_case_fields(fields: dict) -> None:
                 [field],
             )
         if field not in Case.__table__.columns:
+            field = field[:MAX_ERROR_NAME]
             raise RecordError(
                 "INVALID_FIELD", f"There is no ticket field named {field}.", [field]
             )

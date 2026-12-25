@@ -50,7 +50,7 @@ _PARSER = Lark(
 
 _OBJECTS = {"account": Account, "asset": Asset, "case": Case}
 _PUBLIC = {
-    Account: "Name Site BillingCountry ContractEndDate__c",
+    Account: "Name Site BillingCountry ContractEndDate__c ConcurrentUsers__c",
     Asset: "AccountId Product__c Version__c",
     Case: (
         "CaseNumber Status AccountId SuppliedName SuppliedEmail Product__c "
@@ -179,6 +179,16 @@ def _value(name, kind, token):
             value = re.sub(r"\\(u[0-9a-fA-F]{4}|.)", _escape, token[1:-1])
             value.encode()
             return value
+        if kind is int and re.fullmatch(r"-?[0-9]+", token):
+            if len(token) <= 20:
+                value = int(token)
+                if -(2**63) <= value < 2**63:
+                    return value
+            raise RecordError(
+                "INVALID_FIELD",
+                f"Number too large for {name}. Use a signed 64-bit whole number without quotes, such as 30.",
+                [name],
+            )
         if kind is bool and token.lower() in ("true", "false"):
             return token.lower() == "true"
         if kind is date and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", token):
@@ -195,6 +205,7 @@ def _value(name, kind, token):
         date: "a date without quotes, such as 2030-02-01",
         datetime: "a date and time without quotes, such as 2030-02-01T12:00:00Z",
         bool: "true or false without quotes",
+        int: "a whole number without quotes, such as 30",
     }
     raise RecordError("INVALID_FIELD", f"Use {expected[kind]} for {name}.", [name])
 

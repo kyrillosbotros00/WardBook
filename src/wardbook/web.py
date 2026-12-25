@@ -316,6 +316,7 @@ def profile_values(account):
         account.Site,
         account.BillingCountry,
         account.ContractEndDate__c.isoformat(),
+        account.ConcurrentUsers__c,
         products,
     ]
 

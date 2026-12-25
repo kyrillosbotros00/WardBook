@@ -1076,3 +1076,18 @@ main()
         if process.returncode is None:
             process.kill()
             await asyncio.wait_for(process.wait(), 5)
+
+
+async def test_concurrent_users(demo):
+    """Deliver a JSON number or null to the connected app."""
+    async with demo.connect() as client:
+        for name, site, expected in (
+            ("Nile Crest Hospital", "Cairo", 120),
+            ("Harborlight Clinic", "Beirut", None),
+        ):
+            rows = await read(
+                client,
+                "SELECT ConcurrentUsers__c FROM Account "
+                f"WHERE Name = '{name}' AND Site = '{site}'",
+            )
+            assert [row["ConcurrentUsers__c"] for row in rows] == [expected]

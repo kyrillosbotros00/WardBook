@@ -33,29 +33,32 @@ def next_year(today: date) -> date:
 def _profiles(session: Session, today: date) -> dict[str, Account]:
     """Save the seven branches and index them by country."""
     branches = {}
-    for name, site, country, assets in [
+    for name, site, country, users, assets in [
         (
             "Nile Crest Hospital",
             "Cairo",
             "Egypt",
+            120,
             {"PACS": "5.0.3.1123", "RIS": "5.1.0.96"},
         ),
         (
             "Nile Crest Hospital",
             "Dubai",
             "United Arab Emirates",
+            45,
             {"PACS": "4.2.7.880", "RIS": "4.1.2.310"},
         ),
-        ("Clinique Beaulac", "Main", "France", {"RIS": "5.1.0.96"}),
+        ("Clinique Beaulac", "Main", "France", 30, {"RIS": "5.1.0.96"}),
         (
             "Cedarfall General",
             "Main",
             "United States",
+            80,
             {"PACS": "5.0.2.640", "RIS": "5.0.1.77", "ERP": "4.3.1.205"},
         ),
-        ("Harborlight Clinic", "Beirut", "Lebanon", {"PACS": None}),
-        ("Acacia Plains Hospital", "Main", "Kenya", {"PACS": "3.8.9.200"}),
-        ("Old Quay Radiology", "Perth", "Australia", {"PACS": "5.0.1.900"}),
+        ("Harborlight Clinic", "Beirut", "Lebanon", None, {"PACS": None}),
+        ("Acacia Plains Hospital", "Main", "Kenya", 12, {"PACS": "3.8.9.200"}),
+        ("Old Quay Radiology", "Perth", "Australia", 15, {"PACS": "5.0.1.900"}),
     ]:
         end = today - timedelta(days=30) if country == "Australia" else next_year(today)
         fields = {
@@ -63,6 +66,7 @@ def _profiles(session: Session, today: date) -> dict[str, Account]:
             "Site": site,
             "BillingCountry": country,
             "ContractEndDate__c": end,
+            "ConcurrentUsers__c": users,
         }
         branch = save_account(session, fields)
         for product, version in assets.items():

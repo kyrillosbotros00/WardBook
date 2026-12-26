@@ -286,10 +286,12 @@ def customers(request: Request, q: str = ""):
     """Match literal Unicode substrings in all three lookup fields."""
     term = q.strip().casefold()
     with request.app.state.sessions() as db:
-        rows = db.scalars(select(Account).order_by(Account._branch_key))
+        rows = db.execute(
+            select(Account, Country.Zone).join(Country).order_by(Account._branch_key)
+        )
         matches = [
-            row
-            for row in rows
+            (row, zone)
+            for row, zone in rows
             if any(
                 term in value.casefold()
                 for value in (row.Name, row.Site, row.BillingCountry)
@@ -505,7 +507,11 @@ def ticket_rows(db, account_id=None, **filters):
         Case.CaseNumber, Case.Subject, Case.Status
     )
     if account_id is None:
-        query = query.join(Case.account).add_columns(Account.Name, Account.Site)
+        if not filters.get("zone"):
+            query = query.join(Case.account).join(Country)
+        query = query.add_columns(
+            Account.Name, Account.Site, Case.Product__c, Country.Zone
+        )
     else:
         query = query.where(Case.AccountId == account_id)
     return db.execute(query).all()

@@ -1,6 +1,6 @@
 # WardBook
 
-Staff manage customer profiles and support tickets in a browser. Live chat and support agents read records and open tickets through MCP.
+Staff manage customer profiles and tickets in a browser. Product and version have separate fields, and ticket status appears as steps. Live chat and support agents read records and open tickets through MCP.
 
 ## Start with Docker
 

@@ -257,8 +257,6 @@ small { font-size: inherit; }
 [role=search] a { padding-block: .45rem; }
 .team { display: flex; gap: 2rem; }
 table { width: 100%; border-spacing: 0; }
-table:first-child th:first-child { border-top-left-radius: .5rem; }
-table:first-child th:last-child { border-top-right-radius: .5rem; }
 th { text-align: start; font-weight: 600; background: #fafafa; }
 th, td { padding: .6rem 1rem; border-top: var(--rule); }
 @media (width > 48rem) {

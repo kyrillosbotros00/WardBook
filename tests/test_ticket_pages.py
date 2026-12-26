@@ -625,5 +625,11 @@ def test_removed_country(login, path):
     if path.startswith("/tickets"):
         assert BEIRUT in row
         assert BEIRUT not in client.get("/tickets?zone=Zone+2").text
+        detail = client.get(BEIRUT)
+        expected = ["unknown", "unknown"]
     else:
         assert "Lebanon" in row
+        detail = client.get(re.search(r'href="(/customers/[^"]+)"', row)[1])
+        expected = ["unknown"]
+    assert detail.status_code == 200
+    assert re.findall(r"<dt>Zone</dt>\s*<dd>(.*?)</dd>", detail.text) == expected

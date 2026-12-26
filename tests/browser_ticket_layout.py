@@ -744,10 +744,3 @@ def test_table_corners(browser_page, width, path):
         }""",
             side,
         )
-    if width == 1280:
-        table.evaluate("e => e.parentElement.prepend(e)")
-        for side, child in (("Left", "first"), ("Right", "last")):
-            assert table.locator(f"th:{child}-child").evaluate(
-                "(e,side) => parseFloat(getComputedStyle(e)['borderTop'+side+'Radius']) > 0",
-                side,
-            )

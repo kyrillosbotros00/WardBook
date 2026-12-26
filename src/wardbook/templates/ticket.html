@@ -14,7 +14,7 @@
 {% block content %}
 {% set product = ui.field("Product", case.Product__c) %}
 {% set version = ui.field("Version", ui.value(case.ProductVersion__c or "unknown")) %}
-{% set zone = ui.field("Zone", account.Zone__c) %}
+{% set zone = ui.field("Zone", account.Zone__c or "unknown") %}
 <div class="card">
   <div class="head">
     {{ ui.icon("ticket") }}

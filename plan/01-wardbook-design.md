@@ -133,42 +133,56 @@ The agents fill in everything on a ticket except the number, the status and the 
 | Tickets | Opens on your own team's tickets. Filter by product, zone and status to see any other team's |
 | Ticket | Read the summary and chat, change the status, correct the type, write the resolution |
 
+### The look
+
+WardBook stands in for Salesforce in a demo, so its pages look similar to Salesforce. The owner approved this look on 26 December 2026.
+
+- **Frame:** a white top bar with WardBook's own mark and the staff account, a row of tabs, a blue band, and white cards on light grey.
+- **Record header:** each record opens with its icon, its name and its most important fields side by side.
+- **One label for each fact.** A small label stands above its value. Two facts never share a line: Version is its own field under Product, and the same goes for country and zone, contract status and end date, name and email, product team and zone, customer and branch.
+- **Status path:** Open, In progress and Closed are three arrow-shaped steps. Staff choose a step and save the ticket.
+- **Products:** PACS is violet, RIS is teal and ERP is amber, each with its own icon. The name is always written next to it.
+- **WardBook's own character:** thin contour lines in the blue band, like the outlines in a medical scan. Everything else stays quiet.
+- **Not copied:** Salesforce's logo, icons and font. WardBook has its own mark and icons, and uses the computer's own fonts.
+
 ```
- Nile Crest Hospital · Cairo branch                          [Edit]
- ------------------------------------------------------------------
- Country            Egypt (Zone 2)
- Service contract   ACTIVE until 31 Dec 2027
- Concurrent users   120
- Products           PACS   5.0.3.1123              [Edit] [Remove]
-                    RIS    5.1.0.96                [Edit] [Remove]
-                    [+ Add product]
- Tickets            00001042   CT studies not arriving   In progress
-                    00001017   Report template missing   Closed
+ [W] WardBook                                        (M) manager  Sign out
+ Support   Tickets  [Customers]
+ ==========================================================================
+ | [icon] Customer                                       [Edit customer] |
+ |        Nile Crest Hospital                                            |
+ | Branch   Country   Zone     Contract status   Contract end date   Concurrent users |
+ | Cairo    Egypt     Zone 2   Active            31 Dec 2027         120              |
+
+ | Products                        [Add product] |  | Tickets             |
+ | | Product          | | Product          |     |  | CT studies not ...  |
+ | | PACS             | | RIS              |     |  | Ticket number       |
+ | | Version          | | Version          |     |  | 00001042            |
+ | | 5.0.3.1123       | | 5.1.0.96         |     |  | Status              |
+ | | Edit version     | | Edit version     |     |  | In progress         |
+ | | Remove           | | Remove           |     |  |                     |
 ```
 
 ```
- Tickets                                   your team: PACS · Zone 2
- ------------------------------------------------------------------
- Product [PACS v]      Zone [Zone 2 v]      Status [All v]
-
- 00001042   CT studies not arriving   Nile Crest · Cairo    In progress
- 00001039   Viewer closes by itself   Harborlight · Beirut  Open
- 00001031   CD export fails           Acacia Plains · Main  Closed
+ | Tickets                                                                |
+ | Product [PACS v]     Zone [Zone 2 v]     Status [All v]  [Filter tickets] |
+ | Ticket number  Title                    Customer     Branch  Product  Zone    Status      |
+ | 00001042       CT studies not arriving  Nile Crest   Cairo   PACS     Zone 2  In progress |
 ```
 
 ```
- Ticket 00001042 · CT studies not arriving
- ------------------------------------------------------------------
- Status         ( ) Open    (o) In progress    ( ) Closed
- Team           PACS · Zone 2
- Customer       Nile Crest Hospital · Cairo branch · Egypt · contract active
- Written by     Mona Adel, mona.adel@nilecrest.example, Arabic
- Product        PACS 5.0.3.1123
- Why a ticket   issue_detected
- Summary        Since 09:00 no CT study reaches the PACS...
- Chat           [show]
- Type           [Problem v]
- Resolution     [                                          ]  [Save]
+ | [icon] Ticket 00001042                                                 |
+ |        CT studies not arriving                                         |
+ | Customer   Branch   Product   Version      Zone                        |
+
+ |  Open  >  In progress  >  Closed                        [Save ticket]  |
+
+ | Summary                                |  | Update ticket             |
+ | Chat                                   |  |   Type, Resolution        |
+ | Details: product, version, product     |  |   [Save ticket]           |
+ |   team, zone, language, name, email,   |  | Customer: name, branch,   |
+ |   type, original type, why a ticket,   |  |   country, contract       |
+ |   escalation key, resolution           |  |   status, end date        |
 ```
 
 Arabic text is shown right to left. An empty version shows as "unknown".

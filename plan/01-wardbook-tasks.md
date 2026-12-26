@@ -12,7 +12,7 @@
 
 **Status:** ready for your review. Nothing is built. This file has no code: tests are described in words, with exact values.
 
-## The ten tasks
+## The eleven tasks
 
 | # | Task | When it is done, you can |
 |---|---|---|
@@ -26,8 +26,9 @@
 | 8 | MCP server | Connect a real MCP client |
 | 9 | Container and README | Start everything with one command |
 | 10 | Concurrent users | Record how many people can use the products at a branch at the same time |
+| 11 | Modern look | Work in pages that look similar to Salesforce, with every fact in its own field |
 
-In the design's build order, tasks 1 to 4 are step 1, tasks 5 and 6 are step 2, tasks 7 and 8 are step 3, and task 9 is step 4. The owner added task 10 on 25 December 2026. It is built before task 9, so the container includes it.
+In the design's build order, tasks 1 to 4 are step 1, tasks 5 and 6 are step 2, tasks 7 and 8 are step 3, and task 9 is step 4. The owner added task 10 on 25 December 2026. It is built before task 9, so the container includes it. The owner added task 11 on 26 December 2026.
 
 ## Global Constraints
 
@@ -49,7 +50,7 @@ In the design's build order, tasks 1 to 4 are step 1, tasks 5 and 6 are step 2, 
 | `src/wardbook/records.py` | The six rules, and all saving | 2, 3 |
 | `src/wardbook/access.py` | Staff passwords and app tokens | 4 |
 | `src/wardbook/setup.py` | The `wardbook` command and the demo data | 4, 5 |
-| `src/wardbook/web.py`, `templates/`, `static/style.css` | The five pages | 5, 6 |
+| `src/wardbook/web.py`, `templates/`, `static/style.css` | The five pages | 5, 6, 11 |
 | `src/wardbook/query.py` | Reads the text of a query | 7 |
 | `src/wardbook/mcp_server.py` | The two tools and the token check | 8 |
 | `Dockerfile`, `compose.yaml`, `README.md`, `docs/operating.md` | Starting it anywhere | 9 |
@@ -440,6 +441,39 @@ Built before task 9.
 - [x] Write the tests and see them fail
 - [x] Add the field to the table, the rules, the pages, the query reader and the demo data
 - [x] See the tests pass, then commit "feat: concurrent users"
+
+## Task 11: Modern look
+
+**Files:** change `templates/`, `static/style.css` and the page tests. `web.py` only passes on values that a page needs. Nothing changes in the database, the rules, the MCP server or the addresses.
+
+**Decisions**
+
+- The look is the one in the design's section 4, on every page: sign-in, customers, profile, customer form, tickets, ticket and the error pages.
+- No JavaScript, no new package, nothing from the internet, and the same Content-Security-Policy. Icons and the contour lines are SVG inside the page.
+- The status path is still the three radio buttons of the ticket form. Both "Save ticket" buttons send the same form.
+- Products are still added on the profile, after the customer is saved.
+
+**Tests**
+
+| Do | Expect |
+|---|---|
+| Open a profile with PACS and RIS | Each product has a field "Product" and, under it, a field "Version" |
+| Open the Beirut profile and its ticket | The Version field shows "unknown" |
+| Open the Cairo profile | Branch, Country, Zone, Contract status, Contract end date and Concurrent users are separate fields |
+| Open the Dubai ticket | Customer, Branch, Country, Contract status, Contract end date, Product, Version, Product team, Zone, Name, Email and Language are separate fields |
+| Open both lists | Every column holds one fact and has a heading. On a narrow page, each fact shows its label |
+| Move a ticket from Open to In progress to Closed with the path, once with each "Save ticket" button | Saved each time. The path marks the current step and the finished ones, also without color |
+| Close without a resolution, and save after another person changed the ticket | The same messages as before, and what was typed is still there |
+| Look at every page at 390 and 1280 pixels wide, with the Arabic ticket and very long names | Nothing is cut off, overlaps or scrolls sideways. Arabic runs from right to left |
+| Use every page with only the keyboard | Everything can be reached, and the focus is always visible, on the path too |
+| Measure the contrast | At least 4.5 to 1 for text, and 3 to 1 for the edges of controls and for the focus mark |
+| Turn JavaScript off, and watch the network and the console | Everything works. Only WardBook's own address is called, and the browser refuses nothing |
+| Run all earlier tests | They pass. A test changes only where it checks the old arrangement, and never gets weaker |
+
+- [ ] Write the tests and see them fail
+- [ ] Change the pages and the style sheet
+- [ ] See the tests pass, and look at every page, wide and narrow
+- [ ] Commit "feat: modern look"
 
 ---
 

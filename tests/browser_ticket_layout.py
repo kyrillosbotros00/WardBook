@@ -426,6 +426,21 @@ def test_unsaved(browser_page):
     }
 
 
+def test_new_customer_keeps_draft_after_back(browser_page):
+    """Keep a new profile's draft when leaving and returning before saving."""
+    page = browser_page
+    page.goto("/customers/new")
+    page.get_by_label("Customer name").fill("École سلام")
+    page.get_by_label("Branch name").fill("Main")
+    page.get_by_label("Country").select_option(label="Egypt")
+    page.get_by_role("link", name="Tickets", exact=True).click()
+    page.wait_for_url("**/tickets")
+    page.go_back()
+    assert page.get_by_label("Customer name").input_value() == "École سلام"
+    assert page.get_by_label("Branch name").input_value() == "Main"
+    assert page.get_by_label("Country").input_value() == "Egypt"
+
+
 @pytest.mark.parametrize("browser_page", ["manager"], indirect=True, scope="function")
 def test_back_after_another_tab_closes_ticket(browser_page):
     """Back must not silently submit an old draft over a newer resolution."""
@@ -533,6 +548,14 @@ def test_long_record_keeps_short_headings_readable(browser_page, path, width):
         return broken
     }""")
     assert not broken
+
+    # Whole words can still wrap between the zone and its number or within a date.
+    assert page.locator("td[data-label=Zone], td time").evaluate_all("""els =>
+        els.every(e => {
+            const range = document.createRange()
+            range.selectNodeContents(e)
+            return range.getClientRects().length === 1
+        })""")
 
 
 @pytest.mark.parametrize("browser_page", ["manager"], indirect=True, scope="function")

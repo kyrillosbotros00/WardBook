@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Ticket {{ case.CaseNumber }}{% endblock %}
-{% macro lines(text, empty) -%}
-  {% if text and text.strip() %}
+{% macro lines(text, empty, keep_blank=false) -%}
+  {% if text and (keep_blank or text.strip()) %}
     <div class="lines">
       {%- for line in text.replace('\r\n', '\n').replace('\r', '\n').split('\n') -%}
       <div dir="auto">{{ line }}</div>
@@ -11,83 +11,118 @@
     {{ empty }}
   {% endif %}
 {%- endmacro %}
-{% macro value(text) -%}
-  <bdi dir="auto">{{ (text or "").strip() or "Unknown" }}</bdi>
-{%- endmacro %}
 {% block content %}
-<div class="ticket-heading">
-  <strong class="status">{{ case.Status }}</strong> · Ticket {{ case.CaseNumber }}
-  <h1><bdi dir="auto">{{ case.Subject }}</bdi></h1>
-  <a href="/customers/{{ account.Id }}"><bdi dir="auto">{{ account.Name }}</bdi> · <bdi dir="auto">{{ account.Site }}</bdi></a>
-  · {{ account.BillingCountry }} · Contract {% include "contract.html" %}
+{% set product = ui.field("Product", case.Product__c) %}
+{% set version = ui.field("Version", ui.value(case.ProductVersion__c or "unknown")) %}
+{% set zone = ui.field("Zone", account.Zone__c) %}
+<div class="card">
+  <div class="head">
+    {{ ui.icon("ticket") }}
+    <div>Ticket {{ case.CaseNumber }}<h1><bdi dir="auto">{{ case.Subject }}</bdi></h1></div>
+  </div>
+  <dl class="key">
+    {{ ui.field("Customer", ui.customer(account)) }}
+    {{ ui.field("Branch", ui.value(account.Site)) }}
+    {{ product }}
+    {{ version }}
+    {{ zone }}
+  </dl>
 </div>
-<dl>
-  <dt>Summary</dt>
-  <dd>{{ lines(case.Description, "No summary available") }}</dd>
-</dl>
-<details>
-  <summary>Chat</summary>
-  {{ lines(case.Transcript__c, "No chat available") }}
-</details>
-<dl>
-  <dt>Team</dt>
-  <dd>{{ case.team }}</dd>
-  <dt>Written by</dt>
-  <dd>{{ value(case.SuppliedName) }} · {{ value(case.SuppliedEmail) }}</dd>
-  <dt>Language</dt>
-  <dd>{{ value(language) }}</dd>
-  <dt>Product and version</dt>
-  <dd>{{ case.Product__c }} {{ case.ProductVersion__c or "unknown" }}</dd>
-  <dt>Type</dt>
-  <dd>{{ value(case.Type) }}</dd>
-  <dt>Original type</dt>
-  <dd>{{ value(case.OriginalType__c) }}</dd>
-  <dt>Why a ticket</dt>
-  <dd>{{ value(case.EscalationReason__c) }}</dd>
-  <dt>Escalation key</dt>
-  <dd>{{ value(case.EscalationKey__c) }}</dd>
-  <dt>Resolution</dt>
-  <dd>{{ lines(case.Resolution__c, "No resolution yet") }}</dd>
-</dl>
-{% if conflict %}
-<h2>Unsaved changes</h2>
-<dl>
-  <dt>Status</dt>
-  <dd>{{ value(values.Status) }}</dd>
-  <dt>Type</dt>
-  <dd>{{ value(values.Type) }}</dd>
-  <dt>Resolution</dt>
-  <dd>{{ lines(values.Resolution__c, "No resolution entered") }}</dd>
-</dl>
-<a href="/tickets/{{ case.CaseNumber }}">Review current ticket</a>
-{% else %}
-<form method="post" class="sheet">
-  <input type="hidden" name="revision" value="{{ revision }}">
-  <fieldset>
-    <legend>Status</legend>
-    {% if values.Status and values.Status not in choices.Status %}
-    <p>Invalid status · {{ value(values.Status) }}</p>
-    {% endif %}
+<div class="card path">
+  {% if conflict %}
+  <ol aria-label="Status">
     {% for status in choices.Status %}
-    <label><input type="radio" name="Status" value="{{ status }}"{% if status == values.Status %} checked{% endif %} required> {{ status }}</label>
+    <li{% if status == case.Status %} aria-current="step"{% endif %}>{{ status }}</li>
+    {% endfor %}
+  </ol>
+  {% else %}
+  {% if values.Status and values.Status not in choices.Status %}
+  <p>Invalid status {{ ui.value(values.Status) }}</p>
+  {% endif %}
+  <fieldset>
+    <legend class="sr">Status</legend>
+    {% for status in choices.Status %}
+    <label><input type="radio" name="Status" value="{{ status }}"{% if status == values.Status %} checked{% endif %} form="update" aria-label="{{ status }}" required>{{ status }}</label>
     {% endfor %}
   </fieldset>
-  <label>Type
-    <select name="Type">
-      {% if values.Type and values.Type not in choices.Type %}
-      <option value="" selected disabled>Invalid type · {{ values.Type }}</option>
-      {% endif %}
-      {% if not case.Type %}<option value="">Unknown</option>{% endif %}
-      {% for type in choices.Type %}
-      <option value="{{ type }}"{% if type == values.Type %} selected{% endif %}>{{ type }}</option>
-      {% endfor %}
-    </select>
-  </label>
-  <label>Resolution
-    <textarea name="Resolution__c" rows="4" dir="auto">
+  <button form="update">Save ticket</button>
+  {% endif %}
+</div>
+<div class="cols">
+  <div class="stack">
+    <section class="card">
+      <h2>Summary</h2>
+      <div class="body">{{ lines(case.Description, "No summary available") }}</div>
+    </section>
+    <div class="card chat">
+      <details open>
+        <summary><h2>Chat</h2></summary>
+        <div class="body">{{ lines(case.Transcript__c, "No chat available", keep_blank=true) }}</div>
+      </details>
+    </div>
+    <section class="card">
+      <h2>Details</h2>
+      <div class="fields">
+        <dl>
+          {{ product }}
+          {{ version }}
+          {{ ui.field("Product team", case.Product__c) }}
+          {{ zone }}
+          {{ ui.field("Language", ui.value(language)) }}
+          {{ ui.field("Escalation key", ui.value(case.EscalationKey__c)) }}
+        </dl>
+        <dl>
+          {{ ui.field("Name", ui.value(case.SuppliedName)) }}
+          {{ ui.field("Email", ui.value(case.SuppliedEmail)) }}
+          {{ ui.field("Type", ui.value(case.Type)) }}
+          {{ ui.field("Original type", ui.value(case.OriginalType__c)) }}
+          {{ ui.field("Why a ticket", ui.value(case.EscalationReason__c)) }}
+          {{ ui.field("Status", ui.pill(case.Status)) }}
+        </dl>
+        <dl class="wide">{{ ui.field("Resolution", lines(case.Resolution__c, "No resolution yet")) }}</dl>
+      </div>
+    </section>
+  </div>
+  <div class="stack">
+    <section class="card">
+      {% if conflict %}
+      <h2>Unsaved changes</h2>
+      <dl class="fields">
+        {{ ui.field("Status", ui.value(values.Status)) }}
+        {{ ui.field("Type", ui.value(values.Type)) }}
+        <div class="wide"><dt>Resolution</dt><dd>{{ lines(values.Resolution__c, "No resolution entered") }}</dd></div>
+      </dl>
+      <p class="body"><a href="/tickets/{{ case.CaseNumber }}">Review current ticket</a></p>
+      {% else %}
+      <h2>Update ticket</h2>
+      <form method="post" id="update" class="body stack">
+        <input type="hidden" name="revision" value="{{ revision }}">
+        <label>Type
+          <select name="Type">
+            {% if values.Type and values.Type not in choices.Type %}
+            <option value="" selected disabled dir="auto">Invalid type &#x2068;{{ values.Type }}&#x2069;</option>
+            {% endif %}
+            {% if not case.Type %}<option value="">Unknown</option>{% endif %}
+            {% for type in choices.Type %}
+            <option value="{{ type }}"{% if type == values.Type %} selected{% endif %}>{{ type }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label>Resolution
+          <textarea name="Resolution__c" rows="5" dir="auto">
 {{ values.Resolution__c or "" }}</textarea>
-  </label>
-  <button>Save ticket</button>
-</form>
-{% endif %}
+        </label>
+        <button>Save ticket</button>
+      </form>
+      {% endif %}
+    </section>
+    <section class="card">
+      <h2>{{ ui.icon("customer", true) }} Customer</h2>
+      <dl class="fields">
+        <div class="wide"><dt>Customer</dt><dd>{{ ui.customer(account) }}</dd></div>
+        {{ ui.branch(account) }}
+      </dl>
+    </section>
+  </div>
+</div>
 {% endblock %}

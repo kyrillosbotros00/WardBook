@@ -1,3 +1,5 @@
+{% import "parts.html" as ui %}
+{% set staff = request.state.staff %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -7,20 +9,30 @@
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+{% if staff %}
 <header>
-  <nav aria-label="Staff">
-    <span class="brand">WardBook</span>
-    {% if request.state.staff %}
-      {% for path, label in [("/tickets", "Tickets"), ("/customers", "Customers")] %}
-      <a href="{{ path }}"{% if request.scope.path.startswith(path) %} aria-current="page"{% endif %}>{{ label }}</a>
-      {% endfor %}
-      <form method="post" action="/sign-out"><button class="plain">Sign out</button></form>
-    {% endif %}
+  <div class="wrap top">
+    {{ ui.brand() }}
+    <span class="avatar" aria-hidden="true" dir="auto">{{ staff.username.strip()[0]|upper }}</span>
+    <bdi>{{ staff.username }}</bdi>
+    <form method="post" action="/sign-out"><button class="plain">Sign out</button></form>
+  </div>
+  <nav class="wrap" aria-label="Staff">
+    <span>Support</span>
+    {% for path, label in [("/tickets", "Tickets"), ("/customers", "Customers")] %}
+    <a href="{{ path }}"{% if request.scope.path.startswith(path) %} aria-current="page"{% endif %}>{{ label }}</a>
+    {% endfor %}
   </nav>
 </header>
-<main{% if request.scope.path == "/sign-in" %} class="login"{% endif %}>
-  {% if error %}<p role="alert" dir="auto">{{ error }}</p>{% endif %}
-  {% block content %}{% endblock %}
-</main>
+{% endif %}
+<div class="stage">
+  {{ ui.band() }}
+  <div class="wrap{% if request.scope.path == '/sign-in' %} login{% endif %}">
+    <main>
+      {% if error %}<p role="alert" dir="auto">{{ error }}</p>{% endif %}
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</div>
 </body>
 </html>

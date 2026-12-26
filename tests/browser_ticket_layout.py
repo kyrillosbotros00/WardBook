@@ -12,6 +12,8 @@ from wardbook.models import open_database
 from wardbook.setup import load_demo
 from wardbook.web import create_app
 
+SAVED_STATUS = 'main dt:text-is("Status") + dd .status'
+
 
 @pytest.fixture(scope="module")
 def browser_page(tmp_path_factory, request):
@@ -31,7 +33,8 @@ def browser_page(tmp_path_factory, request):
         try:
             with sync_playwright() as engine:
                 browser = engine.chromium.launch(channel="chrome")
-                page = browser.new_page(base_url=url)
+                context = browser.new_context(base_url=url, java_script_enabled=False)
+                page = context.new_page()
                 page.set_default_timeout(10000)
                 page.goto("/")
                 page.get_by_label("Username").fill(getattr(request, "param", "manager"))
@@ -86,26 +89,28 @@ def test_pages(browser_page, width):
     page = browser_page
     page.set_viewport_size({"width": width, "height": 960})
     page.goto("/tickets")
-    assert page.locator("li .status").all_inner_texts() == [
+    assert page.locator("tbody .status").all_inner_texts() == [
         "Closed",
         "In progress",
         "Open",
     ]
     fits(page)
-    check_words(page, "li a bdi")
-    check_words(page, "li span bdi")
+    check_words(page, "td a bdi")
+    check_words(page, "td:nth-child(3) bdi")
     page.get_by_label("Product").select_option("RIS")
     page.get_by_label("Zone").select_option("Zone 3")
     page.get_by_label("Status").select_option("In progress")
     page.get_by_role("button", name="Filter tickets").click()
     page.wait_for_url("**/tickets?product=RIS*")
-    assert page.locator("li .status").all_inner_texts() == ["In progress"]
-    page.get_by_role("link", name="00001002", exact=False).click()
+    assert page.locator("tbody .status").all_inner_texts() == ["In progress"]
+    page.get_by_role(
+        "link", name="Worklist shows yesterday's patients", exact=True
+    ).click()
     page.wait_for_url("**/tickets/00001002")
-    assert page.locator("main .status").inner_text() == "In progress"
+    assert page.locator(SAVED_STATUS).inner_text() == "In progress"
     fits(page)
     page.goto("/tickets/00001001")
-    assert page.locator("main .status").inner_text() == "Open"
+    assert page.locator(SAVED_STATUS).inner_text() == "Open"
     assert page.locator("input:checked").input_value() == "Open"
     assert (
         page.locator(".lines div").first.evaluate("e => getComputedStyle(e).direction")
@@ -113,8 +118,10 @@ def test_pages(browser_page, width):
     )
     toggle = page.get_by_text("Chat", exact=True)
     chat = page.locator("details .lines")
-    assert not chat.is_visible()
+    assert chat.is_visible()
     before = toggle.bounding_box()
+    toggle.click()
+    assert not chat.is_visible() and toggle.bounding_box() == before
     toggle.click()
     assert chat.is_visible() and toggle.bounding_box() == before
     assert chat.locator("div").count() == 3
@@ -141,9 +148,9 @@ def test_back_restores_filters(browser_page):
     page.get_by_label("Status").select_option("In progress")
     page.get_by_role("button", name="Filter tickets").click()
     page.wait_for_url("**/tickets?product=RIS*")
-    assert page.locator("li .status").all_inner_texts() == ["In progress"]
+    assert page.locator("tbody .status").all_inner_texts() == ["In progress"]
     page.go_back()
-    assert page.locator("li .status").all_inner_texts() == [
+    assert page.locator("tbody .status").all_inner_texts() == [
         "Closed",
         "In progress",
         "Open",
@@ -158,7 +165,7 @@ def test_multiline(browser_page):
     page.goto("/tickets/00001003")
     text = "تم\n\nVerified"
     page.get_by_label("Resolution").fill(text)
-    page.get_by_role("button", name="Save ticket").click()
+    page.get_by_role("button", name="Save ticket").last.click()
     page.locator("dd").get_by_text("Verified", exact=True).wait_for()
     lines = page.locator("dd .lines").last.locator("div")
     assert lines.all_text_contents() == text.split("\n")
@@ -187,10 +194,10 @@ def test_back_as_engineer(browser_page, path, expected, count):
         page.get_by_label(label).select_option(choice)
     page.get_by_role("button", name="Filter tickets").click()
     page.wait_for_url("**/tickets?product=RIS*")
-    assert "Dubai" in page.locator("li").inner_text()
+    assert "Dubai" in page.locator("tbody tr").inner_text()
     page.go_back()
-    assert page.locator("li").count() == count
-    assert "Beirut" in page.locator("ul").inner_text()
+    assert page.locator("tbody tr").count() == count
+    assert "Beirut" in page.locator("tbody").inner_text()
     assert [page.get_by_label(label).input_value() for label in labels] == expected
 
 
@@ -203,7 +210,7 @@ def test_back_customer_search(browser_page):
     page.get_by_role("button", name="Search").click()
     page.wait_for_url("**/customers?q=Dubai")
     page.go_back()
-    assert "Cairo" in page.locator("li").inner_text()
+    assert "Cairo" in page.locator("tbody tr").inner_text()
     assert search.input_value() == "Cairo"
 
 
@@ -217,11 +224,11 @@ def test_edit_ticket(browser_page):
         """Follow the visible ticket link and check the saved status on both pages."""
         page.get_by_role("link", name="Tickets", exact=True).click()
         page.wait_for_url("**/tickets")
-        row = page.locator("li").filter(has_text="Viewer closes by itself")
+        row = page.locator("tbody tr").filter(has_text="Viewer closes by itself")
         assert row.locator(".status").inner_text() == status
         row.get_by_role("link").click()
         page.wait_for_url("**/tickets/00001001")
-        assert page.locator("main .status").inner_text() == status
+        assert page.locator(SAVED_STATUS).inner_text() == status
         assert page.get_by_role("radio", name=status).is_checked()
 
     open_from_list("Open")
@@ -230,16 +237,356 @@ def test_edit_ticket(browser_page):
     for status in ("In progress", "Closed"):
         radio = page.get_by_role("radio", name=status)
         assert radio.is_enabled()
-        radio.check()
+        group = page.get_by_role("group", name="Status")
+        assert group.get_by_role("radio").count() == 3
+        for step in ("Open", "In progress", "Closed"):
+            assert group.get_by_role("radio", name=step, exact=True).is_visible()
+        group.locator("input:checked").focus()
+        page.keyboard.press("ArrowRight")
+        assert radio.is_checked()
+        assert (
+            group.locator("label:has(:focus-visible)").evaluate(
+                "e => getComputedStyle(e).textDecorationLine"
+            )
+            == "underline"
+        )
+        assert page.locator(SAVED_STATUS).inner_text() != status
+        assert (
+            group.locator("label:has(input:checked)")
+            .evaluate("e => getComputedStyle(e, '::before').content")
+            .startswith('"● "')
+        )
+        done = group.locator("label:has(~ label input:checked)")
+        assert done.count() == (1 if status == "In progress" else 2)
+        assert done.evaluate_all("""els => els.every(e =>
+            getComputedStyle(e, '::before').content.includes('✓'))""")
         if status == "In progress":
             assert kind.get_by_role("option", name="Question").is_enabled()
             kind.select_option(label="Question")
         else:
             page.get_by_label("Resolution").fill(resolution)
-        page.get_by_role("button", name="Save ticket").click()
-        page.locator("main .status").filter(has_text=status).wait_for()
+        buttons = page.get_by_role("button", name="Save ticket")
+        assert buttons.count() == 2
+        buttons.nth(0 if status == "In progress" else 1).click()
+        page.locator(SAVED_STATUS).filter(has_text=status).wait_for()
         open_from_list(status)
         assert page.locator('dt:text-is("Type") + dd').inner_text() == "Question"
         assert kind.input_value() == "Question"
     assert page.locator('dt:text-is("Resolution") + dd').inner_text() == resolution
     assert page.get_by_label("Resolution").input_value() == resolution
+
+
+def fields_in(area):
+    """Read only values paired directly with their labels."""
+    return area.locator("dt").evaluate_all(
+        "labels => Object.fromEntries(labels.map(e => [e.innerText, e.nextElementSibling.innerText]))"
+    )
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_record_fields(browser_page, width):
+    """Compare the profile, reported version and ticket details."""
+    page = browser_page
+    page.set_viewport_size({"width": width, "height": 960})
+    page.goto("/customers?q=Cairo")
+    page.locator("main a[href^='/customers/']").last.click()
+    products = page.locator(".product")
+    assert sorted(
+        [fields_in(item) for item in products.all()], key=lambda d: d["Product"]
+    ) == [
+        {"Product": "PACS", "Version": "5.0.3.1123"},
+        {"Product": "RIS", "Version": "5.1.0.96"},
+    ]
+    for item in products.all():
+        assert (
+            item.locator("dd").first.bounding_box()["y"]
+            < item.locator("dt").last.bounding_box()["y"]
+        )
+    facts = fields_in(page.locator(".key"))
+    assert facts.pop("Contract end date")
+    assert facts == {
+        "Branch": "Cairo",
+        "Country": "Egypt",
+        "Zone": "Zone 2",
+        "Contract status": "Active",
+        "Concurrent users": "120",
+    }
+    page.locator(".product dd bdi").evaluate_all(
+        "els => els.forEach(e => e.textContent='1'.repeat(500))"
+    )
+    fits(page)
+    page.goto("/tickets/00001001")
+    assert fields_in(page)["Version"] == "unknown"
+    page.locator("main a").first.click()
+    assert fields_in(page)["Version"] == "unknown"
+    assert fields_in(page)["Concurrent users"] == "unknown"
+    page.goto("/tickets/00001002")
+    facts = fields_in(page)
+    for label, expected in {
+        "Customer": "Nile Crest Hospital",
+        "Branch": "Dubai",
+        "Country": "United Arab Emirates",
+        "Contract status": "Active",
+        "Product": "RIS",
+        "Version": "4.1.2.310",
+        "Product team": "RIS",
+        "Zone": "Zone 3",
+        "Name": "Dana Noor",
+        "Email": "dana@nilecrest.example",
+        "Language": "English",
+    }.items():
+        assert facts[label] == expected
+    assert facts["Contract end date"]
+    page.locator("dd bdi").evaluate_all(
+        "els => els.forEach(e => e.textContent='W'.repeat(500))"
+    )
+    fits(page)
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+@pytest.mark.parametrize(
+    "path, labels",
+    [
+        (
+            "/customers",
+            "Customer|Branch|Country|Zone|Contract status|Contract end date",
+        ),
+        ("/tickets", "Ticket number|Title|Customer|Branch|Product|Zone|Status"),
+    ],
+)
+def test_tables(browser_page, width, path, labels):
+    """Check computed accessibility roles and visible labels for every cell."""
+    page = browser_page
+    page.set_viewport_size({"width": width, "height": 960})
+    page.goto(path)
+    table = page.get_by_role("table")
+    assert table.count() == 1
+    tree = table.aria_snapshot()
+    headings = labels.split("|")
+    assert tree.count("columnheader ") == len(headings)
+    assert tree.count("cell ") == len(headings) * (7 if path == "/customers" else 3)
+    assert table.get_by_role("columnheader").all_text_contents() == headings
+    rows = table.get_by_role("row").all()
+    assert len(rows) == (8 if path == "/customers" else 4)
+    for row in rows[1:]:
+        cells = row.get_by_role("cell")
+        assert cells.count() == len(headings)
+        assert all(cells.all_inner_texts())
+        if width == 390:
+            assert (
+                cells.evaluate_all("""els => els.map(e =>
+                JSON.parse(getComputedStyle(e, '::before').content.split(" / ")[0]))""")
+                == headings
+            )
+    page.locator("tbody bdi").evaluate_all(
+        "els => els.forEach(e => e.textContent='W'.repeat(500))"
+    )
+    fits(page)
+
+
+@pytest.mark.parametrize("browser_page", ["manager"], indirect=True, scope="function")
+def test_unsaved(browser_page):
+    """A refused close stays editable, a stale close shows the saved path."""
+    page = browser_page
+    page.goto("/tickets/00001001")
+    page.get_by_text("Closed", exact=True).click()
+    assert page.get_by_role("radio", name="Closed").is_checked()
+    assert page.locator(SAVED_STATUS).inner_text() == "Open"
+    page.get_by_role("combobox", name="Type", exact=True).select_option("Question")
+    page.get_by_role("button", name="Save ticket").first.click()
+    assert (
+        page.get_by_role("alert").inner_text()
+        == "Enter Resolution before closing the ticket."
+    )
+    assert page.get_by_role("radio", name="Closed").is_checked()
+    assert (
+        page.get_by_role("combobox", name="Type", exact=True).input_value()
+        == "Question"
+    )
+    other = page.context.new_page()
+    other.goto(page.url)
+    other.get_by_role("radio", name="In progress").check()
+    other.get_by_role("button", name="Save ticket").last.click()
+    other.locator(SAVED_STATUS).filter(has_text="In progress").wait_for()
+    other.close()
+    page.get_by_label("Resolution").fill("تم")
+    page.get_by_role("button", name="Save ticket").first.click()
+    assert (
+        page.get_by_role("alert").inner_text()
+        == "This ticket changed. Review the latest ticket before saving again."
+    )
+    assert page.get_by_role("radio").count() == 0
+    assert page.get_by_role("button", name="Save ticket").count() == 0
+    assert page.locator(".path [aria-current=step]").inner_text() == "In progress"
+    draft = page.locator("section").filter(has_text="Unsaved changes")
+    assert fields_in(draft) == {
+        "Status": "Closed",
+        "Type": "Question",
+        "Resolution": "تم",
+    }
+
+
+def contrast(page):
+    """Measure rendered text, control borders and focus against opaque backgrounds."""
+    return page.evaluate(r"""() => {
+        const ratios = {text: Infinity, edge: Infinity, focus: Infinity}
+        function light(rgb) {
+            const [r,g,b] = rgb.match(/\d+/g).map(x => x/255)
+                .map(x => x <= .04045 ? x/12.92 : ((x+.055)/1.055)**2.4)
+            return .2126*r + .7152*g + .0722*b + .05
+        }
+        function check(kind, color, element, fill) {
+            while (getComputedStyle(element).backgroundColor === 'rgba(0, 0, 0, 0)')
+                element = element.parentElement
+            const ratio = light(color)/light(fill || getComputedStyle(element).backgroundColor)
+            ratios[kind] = Math.min(ratios[kind], Math.max(ratio,1/ratio))
+        }
+        for (const e of document.querySelectorAll('body *')) {
+            if (!e.getClientRects().length || e.closest('svg')) continue
+            if (e.matches('td') && getComputedStyle(e,'::before').content !== 'none')
+                check('text',getComputedStyle(e,'::before').color,e)
+            const s = getComputedStyle(e)
+            const step = e.matches('.path label, .path li')
+            const fill = step && getComputedStyle(e, "::after").backgroundColor
+            if (e.matches('input:not([type=radio]),select,textarea') ||
+                Array.from(e.childNodes).some(n => n.nodeType===3 && n.data.trim()))
+                check('text',s.color,e,step && fill.startsWith("rgb(") ? fill : null)
+            if (e.matches('button,.btn,input:not([type=radio]),select,textarea') &&
+                s.borderColor !== 'rgba(0, 0, 0, 0)')
+                check('edge',s.borderColor,e.parentElement)
+            if (e.matches('label:has(input:focus-visible)'))
+                check('focus',s.textDecorationColor,e)
+            if (e.matches('label:has(input[type=radio])'))
+                check('edge',s.backgroundColor,e.parentElement)
+            if (e.matches(':focus-visible') && e.type !== 'radio')
+                check('focus',s.outlineColor,e.parentElement)
+        }
+        return ratios
+    }""")
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_keyboard_and_contrast(browser_page, width):
+    """Tab through each view without scripts and monitor browser policy errors."""
+    page = browser_page
+    page.set_viewport_size({"width": width, "height": 960})
+    origin = page.evaluate("location.origin")
+    problems = []
+
+    def network(request):
+        """Record outside requests."""
+        if not request.url.startswith(origin + "/"):
+            problems.append(request.url)
+
+    def console(message):
+        """Ignore expected HTTP status messages from error pages."""
+        if message.type == "error" and "404" not in message.text:
+            problems.append(message.text)
+
+    def failed(request):
+        """Capture blocked resources as well as console errors."""
+        problems.append(request.failure)
+
+    page.on("requestfailed", failed)
+    page.on("request", network)
+    page.on("console", console)
+    page.goto("/customers?q=Dubai")
+    profile = page.locator("main a[href^='/customers/']").last.get_attribute("href")
+    for path in (
+        "/sign-in",
+        "/customers",
+        "/customers/new",
+        profile,
+        profile + "/edit",
+        "/tickets",
+        "/tickets/00001001",
+        "/tickets/00001002",
+        "/tickets/00001003",
+        "/tickets/missing",
+        "/customers?q=absent",
+        "/tickets?product=ERP&zone=Zone+2",
+    ):
+        page.goto(path)
+        assert page.title() and page.locator("h1").count() == 1
+        assert page.locator(".band svg").count() == 1
+        assert not page.locator("script,[style]").count()
+        assert page.locator("input:not([type=hidden]),select,textarea").evaluate_all(
+            "els => els.every(e => e.labels.length)"
+        )
+        for toggle in page.locator("summary").all():
+            toggle.focus()
+            if toggle.evaluate("e => e.parentElement.open"):
+                page.keyboard.press("Enter")
+                assert not toggle.evaluate("e => e.parentElement.open")
+            page.keyboard.press("Enter")
+            assert toggle.evaluate("e => e.parentElement.open")
+        fits(page)
+        check_focus(page, path)
+    page.remove_listener("requestfailed", failed)
+    page.remove_listener("request", network)
+    page.remove_listener("console", console)
+    assert not problems
+
+
+def check_focus(page, path):
+    """Start with a reverse tab to the first control, then follow the tab order."""
+    controls = page.locator(
+        "a,button,input:not([type=hidden]):not([type=radio]),input:checked,select,textarea,summary"
+    )
+    controls.nth(1).focus()
+    for index in range(controls.count()):
+        page.keyboard.press("Tab" if index else "Shift+Tab")
+        assert controls.nth(index).evaluate("""e => e.matches(':focus-visible') &&
+            (e.type === 'radio' ? getComputedStyle(e.parentElement).textDecorationLine === 'underline'
+            : parseFloat(getComputedStyle(e).outlineWidth) >= 2)"""), path
+        ratios = contrast(page)
+        assert ratios["text"] >= 4.5
+        assert ratios["edge"] >= 3 and ratios["focus"] >= 3
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_chat_alignment(browser_page, width):
+    """Each bubble starts on its own reading side, even in a mixed chat."""
+    page = browser_page
+    page.set_viewport_size({"width": width, "height": 960})
+    page.goto("/tickets/00001001")
+    chat = page.locator(".chat .lines")
+    assert chat.is_visible()
+    arabic, english, more = chat.locator("div").all()
+    english.evaluate("e => e.textContent = 'Hello'")
+    area = chat.bounding_box()
+    assert english.bounding_box()["x"] == area["x"]
+    for line in (arabic, more):
+        box = line.bounding_box()
+        assert box["x"] + box["width"] == area["x"] + area["width"]
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+@pytest.mark.parametrize("path", ["/tickets", "/customers"])
+def test_table_corners(browser_page, width, path):
+    """Round only the painted surfaces and allow focus to extend past them."""
+    page = browser_page
+    page.set_viewport_size({"width": width, "height": 960})
+    page.goto(path)
+    table = page.locator("table")
+    last = table.locator("tbody tr").last
+    last.hover()
+    assert table.evaluate("""e => [e,e.closest('.card')].every(el =>
+        getComputedStyle(el).overflow === 'visible')""")
+    for side, child in (("Left", "first"), ("Right", "last")):
+        surface = last if width == 390 else last.locator(f"td:{child}-child")
+        assert surface.evaluate(
+            """(e,side) => {
+            const s = getComputedStyle(e)
+            return s.backgroundColor !== 'rgba(0, 0, 0, 0)' &&
+                parseFloat(s['borderBottom'+side+'Radius']) > 0
+        }""",
+            side,
+        )
+    if width == 1280:
+        table.evaluate("e => e.parentElement.prepend(e)")
+        for side, child in (("Left", "first"), ("Right", "last")):
+            assert table.locator(f"th:{child}-child").evaluate(
+                "(e,side) => parseFloat(getComputedStyle(e)['borderTop'+side+'Radius']) > 0",
+                side,
+            )

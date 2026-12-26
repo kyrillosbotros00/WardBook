@@ -230,7 +230,9 @@ async def login(http, demo, username):
     )
     assert response.status_code == 303
     page = await http.get("/tickets")
-    assert page.status_code == 200 and "Your team" in page.text
+    assert page.status_code == 200 and "<h1>Your team</h1>" in page.text
+    assert f"<dt>Product team</dt><dd>{username[:-1].upper()}</dd>" in page.text
+    assert f"<dt>Zone</dt><dd>Zone {username[-1]}</dd>" in page.text
     return page.text
 
 

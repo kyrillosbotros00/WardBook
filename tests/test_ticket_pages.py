@@ -55,7 +55,9 @@ def engineer(login):
 def visible(html):
     """Read text between tags, excluding attributes."""
     return " ".join(
-        unescape(re.sub("<[^>]+>", "", html.replace("</div>", " "))).split()
+        unescape(
+            re.sub("<[^>]+>", "", html.replace("</div>", " ").replace("</dt>", " "))
+        ).split()
     )
 
 
@@ -64,7 +66,8 @@ def rows(page):
     assert page.status_code == 200
     return [
         (re.search('href="(/tickets/[0-9]+)"', row)[1], visible(row))
-        for row in re.findall(r"<li>(.*?)</li>", page.text, re.DOTALL)
+        for row in re.findall(r"<(?:li|tr)>(.*?)</(?:li|tr)>", page.text, re.DOTALL)
+        if "<th" not in row
     ]
 
 
@@ -87,6 +90,8 @@ def test_team(login, user, path, team, branch):
     for result in (page, client.get("/")):
         assert result.url.path == "/tickets"
         assert selections(result) == [team, "Zone " + user[-1], "All"]
+        assert "<h1>Your team</h1>" in result.text
+        assert facts(result) == {"Product team": team, "Zone": "Zone " + user[-1]}
         [(link, row)] = rows(result)
         assert link == path and branch in row and path.split("/")[-1] in row
         assert '<a href="/tickets" aria-current="page">Tickets</a>' in result.text
@@ -102,6 +107,8 @@ def test_empty_team(login):
 def test_manager(login):
     """The all-teams login sees exactly the three demo tickets."""
     _, page = login("manager")
+    assert "<h1>All teams</h1>" in page.text
+    assert not facts(page)
     assert [link for link, _ in rows(page)] == [MAIN, DUBAI, BEIRUT]
     assert selections(page) == ["All"] * 3
 
@@ -155,7 +162,7 @@ def test_filters(engineer):
     assert rows(page) == [
         (
             DUBAI,
-            "00001002 Worklist shows yesterday's patients Nile Crest Hospital · Dubai In progress",
+            "00001002 Worklist shows yesterday's patients Nile Crest Hospital Dubai RIS Zone 3 In progress",
         )
     ]
     for field, value in zip(filters, ["PACS", "Zone 1", "Open"]):
@@ -171,25 +178,35 @@ def test_filters(engineer):
 
 
 def body(page):
-    """Exclude navigation, document title, collapsed chat and edit controls."""
+    """Exclude navigation, document title, chat and edit controls."""
     assert page.status_code == 200
     main = re.search(r"<main>(.*?)</main>", page.text, re.DOTALL)[1]
-    return re.sub(r"<(form|details)\b.*?</\1>", "", main, flags=re.DOTALL)
+    return re.sub(r"<(form|details|fieldset)\b.*?</\1>", "", main, flags=re.DOTALL)
 
 
 def facts(page):
     """Associate displayed values with their own labels."""
-    return {
+    result = {
         label: visible(value)
         for label, value in re.findall(
             r"<dt>(.*?)</dt>\s*<dd>(.*?)</dd>", body(page), re.DOTALL
         )
     }
+    summary = re.search(r"<h2>Summary</h2>(.*?)</section>", body(page), re.DOTALL)
+    if summary:
+        result["Summary"] = visible(summary[1])
+    return result
 
 
 def profile_link(page):
     """Require a customer link in the ticket itself."""
     return re.search(r'href="(/customers/[^"]+)"', body(page))[1]
+
+
+def status_pill(status):
+    """Require the same color class and text on the list and ticket."""
+    color = status.replace(" ", "-")
+    return f'<strong class="status {color}">{status}</strong>'
 
 
 def test_status_and_profile(engineer):
@@ -198,15 +215,16 @@ def test_status_and_profile(engineer):
     for path, status in [(BEIRUT, "Open"), (DUBAI, "In progress"), (MAIN, "Closed")]:
         assert dict(rows(page))[path].endswith(status)
         ticket = engineer.get(path)
-        assert f'<strong class="status">{status}</strong>' in body(ticket)
+        assert status_pill(status) in body(page)
+        assert status_pill(status) in body(ticket)
         profile = engineer.get(profile_link(ticket))
         assert rows(profile) == [
             (
                 path,
-                path.split("/")[-1]
-                + " "
-                + visible(re.search("<h1>(.*?)</h1>", body(ticket), re.DOTALL)[1])
-                + " "
+                visible(re.search("<h1>(.*?)</h1>", body(ticket), re.DOTALL)[1])
+                + " Ticket number "
+                + path.split("/")[-1]
+                + " Status "
                 + status,
             )
         ]
@@ -216,7 +234,7 @@ def test_status_and_profile(engineer):
 def test_empty_profile(engineer):
     """Cairo must not inherit the other Nile Crest branch's ticket."""
     listing = engineer.get("/customers?q=Cairo")
-    path = re.search(r'href="(/customers/[^"]+)"', listing.text.split("<ul>")[1])[1]
+    path = re.search(r'href="(/customers/[^"]+)"', listing.text.split("<tbody>")[1])[1]
     page = engineer.get(path)
     assert not rows(page)
     assert "No tickets for this branch" in visible(body(page))
@@ -229,13 +247,24 @@ def test_beirut(engineer):
     assert "Ticket 00001001" in text and "Open" in text
     assert "Viewer closes by itself" in text
     link = re.search(r'<a href="/customers/[^"]+">(.*?)</a>', body(page), re.DOTALL)
-    assert visible(link[1]) == "Harborlight Clinic · Beirut"
+    assert visible(link[1]) == "Harborlight Clinic"
     assert "Lebanon" in text and "Active" in text
     assert facts(page) == {
         "Summary": "يغلق عارض الصور عند فتح أي دراسة على جهاز واحد، حتى بعد إعادة تشغيله.",
-        "Team": "PACS · Zone 2",
-        "Written by": "ريما نادر · rima@harborlight.example",
-        "Product and version": "PACS unknown",
+        "Customer": "Harborlight Clinic",
+        "Branch": "Beirut",
+        "Country": "Lebanon",
+        "Contract status": "Active",
+        "Contract end date": page.context["account"].ContractEndDate__c.strftime(
+            "%d %b %Y"
+        ),
+        "Product team": "PACS",
+        "Zone": "Zone 2",
+        "Name": "ريما نادر",
+        "Email": "rima@harborlight.example",
+        "Product": "PACS",
+        "Version": "unknown",
+        "Status": "Open",
         "Type": "Problem",
         "Original type": "Problem",
         "Why a ticket": "not_grounded",
@@ -244,7 +273,9 @@ def test_beirut(engineer):
         "Resolution": "No resolution yet",
     }
     chat = re.search(
-        r"<details>\s*<summary>Chat</summary>(.*?)</details>", page.text, re.DOTALL
+        r"<details open>\s*<summary><h2>Chat</h2></summary>(.*?)</details>",
+        page.text,
+        re.DOTALL,
     )[1]
     assert re.findall('<div dir="auto">(.*?)</div>', chat) == [
         "ريما: كل ما افتح دراسة بيسكّر العارض لحاله.",
@@ -276,8 +307,8 @@ def test_current_branch(engineer):
         for asset in account.assets:
             change_version(db, asset, "9.9")
     page = engineer.get(DUBAI)
-    assert facts(page)["Team"] == "RIS · Zone 2"
-    assert facts(page)["Product and version"] == "RIS 4.1.2.310"
+    assert facts(page)["Product team"] == "RIS" and facts(page)["Zone"] == "Zone 2"
+    assert facts(page)["Product"] == "RIS" and facts(page)["Version"] == "4.1.2.310"
     assert "France" in visible(body(page)) and "Expired" in visible(body(page))
     assert DUBAI in dict(rows(engineer.get("/tickets?product=RIS")))
 
@@ -307,7 +338,7 @@ def test_script(engineer):
     assert facts(page)["Language"] == "xyz"
     assert '<dd><bdi dir="auto">xyz</bdi></dd>' in body(page)
     assert facts(page)["Type"] == "Unknown"
-    chat = re.search("<details>(.*?)</details>", page.text, re.DOTALL)[1]
+    chat = re.search("<details open>(.*?)</details>", page.text, re.DOTALL)[1]
     assert script in visible(chat)
 
 
@@ -319,9 +350,15 @@ def test_not_found(engineer):
 
 def edit_form(page):
     """Inspect only the ticket's own form."""
-    return re.search(
-        r'<form method="post" class="sheet">(.*?)</form>', page.text, re.DOTALL
-    )[1]
+    path = re.search(r'<div class="card path">(.*?)</div>', page.text, re.DOTALL)[1]
+    assert path.count('form="update"') == 4
+    assert '<button form="update">Save ticket</button>' in path
+    return (
+        path
+        + re.search(
+            r'<form method="post" id="update"[^>]*>(.*?)</form>', page.text, re.DOTALL
+        )[1]
+    )
 
 
 def edit(page, status="Open", kind="Problem", resolution=""):
@@ -354,10 +391,10 @@ def test_controls(engineer):
     page = engineer.get(BEIRUT)
     form = edit_form(page)
     assert re.findall(r'name="([^"]+)"', form) == [
+        "Status",
+        "Status",
+        "Status",
         "revision",
-        "Status",
-        "Status",
-        "Status",
         "Type",
         "Resolution__c",
     ]
@@ -371,7 +408,7 @@ def test_controls(engineer):
     assert 'value="Problem" selected' in form
     assert '<textarea name="Resolution__c"' in form
     assert "<button>Save ticket</button>" in form
-    assert facts(page)["Product and version"] == "PACS unknown"
+    assert facts(page)["Product"] == "PACS" and facts(page)["Version"] == "unknown"
 
 
 def test_save(engineer):
@@ -385,13 +422,15 @@ def test_save(engineer):
         result = engineer.post(BEIRUT, data=dict(data, Product__c="RIS"))
         assert result.history[0].status_code == 303 and result.url.path == BEIRUT
         for page in (result, engineer.get(BEIRUT)):
-            assert f'<strong class="status">{status}</strong>' in body(page)
+            assert status_pill(status) in body(page)
             assert facts(page)["Type"] == "Question"
             assert facts(page)["Original type"] == "Problem"
             assert facts(page)["Resolution"] == (
                 "Testing" if status == "In progress" else "Fixed تم"
             )
-            assert facts(page)["Product and version"] == "PACS unknown"
+            assert (
+                facts(page)["Product"] == "PACS" and facts(page)["Version"] == "unknown"
+            )
 
 
 def test_clear_draft(engineer):
@@ -538,5 +577,30 @@ def test_ticket_list_columns(engineer, profile):
     (columns,) = statements
     expected = ["CaseNumber", "Subject", "Status"]
     if not profile:
-        expected.extend(["Name", "Site"])
+        expected.extend(["Name", "Site", "Product__c", "Zone"])
     assert re.findall(r'\."([^"]+)"', columns) == expected
+
+
+@pytest.mark.parametrize("chat", ["\n\n", "  first\r\n\r\n  تم\n"])
+def test_stored_chat(engineer, chat):
+    """Keep even leading, trailing and blank-only lines in a transcript."""
+    from wardbook.records import create_case
+
+    profile = profile_link(engineer.get(BEIRUT))
+    with engineer.app.state.sessions.begin() as db:
+        case = create_case(
+            db,
+            {
+                "AccountId": profile.split("/")[-1],
+                "Product__c": "PACS",
+                "Subject": "Line breaks",
+                "Transcript__c": chat,
+            },
+        )
+        path = "/tickets/" + case.CaseNumber
+    transcript = (
+        engineer.get(path).text.split("<details open>")[1].split("</details>")[0]
+    )
+    assert re.findall('<div dir="auto">(.*?)</div>', transcript) == chat.replace(
+        "\r\n", "\n"
+    ).split("\n")

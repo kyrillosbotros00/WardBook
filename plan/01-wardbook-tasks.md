@@ -452,6 +452,8 @@ Built before task 9.
 - No JavaScript, no new package, nothing from the internet, and the same Content-Security-Policy. Icons and the contour lines are SVG inside the page.
 - The status path is still the three radio buttons of the ticket form. Both "Save ticket" buttons send the same form.
 - Products are still added on the profile, after the customer is saved.
+- The chat is open when a ticket opens. Staff can close it.
+- After Back, a form that changes a record shows the saved values, not an old draft. Otherwise an old draft could replace a newer change without a warning.
 
 **Tests**
 
@@ -468,12 +470,14 @@ Built before task 9.
 | Use every page with only the keyboard | Everything can be reached, and the focus is always visible, on the path too |
 | Measure the contrast | At least 4.5 to 1 for text, and 3 to 1 for the edges of controls and for the focus mark |
 | Turn JavaScript off, and watch the network and the console | Everything works. Only WardBook's own address is called, and the browser refuses nothing |
+| Leave a ticket, a customer or a version unsaved, change it in a second tab, press Back in the first tab and save | The change from the second tab stays |
+| Open both lists with very long names and titles, and with a customer whose country is no longer in the list | The short columns stay readable. The record is shown with the zone "unknown" |
 | Run all earlier tests | They pass. A test changes only where it checks the old arrangement, and never gets weaker |
 
-- [ ] Write the tests and see them fail
-- [ ] Change the pages and the style sheet
-- [ ] See the tests pass, and look at every page, wide and narrow
-- [ ] Commit "feat: modern look"
+- [x] Write the tests and see them fail
+- [x] Change the pages and the style sheet
+- [x] See the tests pass, and look at every page, wide and narrow
+- [x] Commit "feat: modern look"
 
 ---
 

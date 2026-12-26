@@ -426,6 +426,93 @@ def test_unsaved(browser_page):
     }
 
 
+@pytest.mark.parametrize("browser_page", ["manager"], indirect=True, scope="function")
+def test_back_after_another_tab_closes_ticket(browser_page):
+    """Back must not silently submit an old draft over a newer resolution."""
+    page = browser_page
+    path = "/tickets/00001001"
+    page.goto(path)
+    page.get_by_role("radio", name="In progress").check()
+    page.get_by_label("Resolution").fill("Unfinished draft")
+    page.get_by_role("link", name="Tickets", exact=True).click()
+    page.wait_for_url("**/tickets")
+
+    other = page.context.new_page()
+    other.goto(path)
+    other.get_by_role("radio", name="Closed").check()
+    other.get_by_label("Resolution").fill("Fixed in another tab")
+    other.get_by_role("button", name="Save ticket").first.click()
+    other.locator(SAVED_STATUS).filter(has_text="Closed").wait_for()
+    other.close()
+
+    page.go_back()
+    page.get_by_role("button", name="Save ticket").last.click()
+    page.goto(path)
+    assert (page.locator(SAVED_STATUS).inner_text(), fields_in(page)["Resolution"]) == (
+        "Closed",
+        "Fixed in another tab",
+    )
+
+
+@pytest.mark.parametrize("browser_page", ["manager"], indirect=True, scope="function")
+@pytest.mark.parametrize("product", [False, True], ids=["branch", "version"])
+def test_back_after_another_tab_edits_profile(browser_page, product):
+    """Protect a newer branch or product version from a restored draft."""
+    page = browser_page
+    page.goto("/customers?q=Cairo")
+    profile = page.locator("tbody a").get_attribute("href")
+    path = profile if product else profile + "/edit"
+    draft, latest = ("7.0", "9.0") if product else ("First draft", "Other branch")
+
+    def editor(tab):
+        """Open the relevant form on either visit."""
+        if product:
+            card = tab.locator(".product.PACS")
+            if not card.locator("details[open]").count():
+                card.locator("summary").click()
+            field = card.get_by_role("textbox", name="PACS version")
+            return field, card.get_by_role("button", name="Save version")
+        return tab.get_by_label("Branch name"), tab.get_by_text("Save customer")
+
+    page.goto(path)
+    editor(page)[0].fill(draft)
+    page.get_by_role("link", name="Tickets", exact=True).click()
+    page.wait_for_url("**/tickets")
+    other = page.context.new_page()
+    other.goto(path)
+    field, save = editor(other)
+    field.fill(latest)
+    save.click()
+    other.get_by_text(latest, exact=True).wait_for()
+    other.close()
+
+    page.go_back()
+    editor(page)[1].click()
+    page.goto(profile)
+    if product:
+        assert fields_in(page.locator(".product.PACS"))["Version"] == latest
+    else:
+        assert fields_in(page)["Branch"] == latest
+
+
+@pytest.mark.parametrize("path", ["/customers", "/tickets"])
+def test_long_record_keeps_short_headings_readable(browser_page, path):
+    """One long row must not turn Zone into a vertical stack of letters."""
+    page = browser_page
+    page.set_viewport_size({"width": 1280, "height": 960})
+    page.goto(path)
+    page.locator("tbody tr").first.locator("bdi").evaluate_all(
+        "els => els.forEach(e => e.textContent = 'W'.repeat(250))"
+    )
+    fits(page)
+    zone = page.get_by_role("columnheader", name="Zone")
+    assert zone.evaluate("""e => {
+        const range = document.createRange()
+        range.selectNodeContents(e)
+        return range.getClientRects().length
+    }""") == 1
+
+
 def contrast(page):
     """Measure rendered text, control borders and focus against opaque backgrounds."""
     return page.evaluate(r"""() => {

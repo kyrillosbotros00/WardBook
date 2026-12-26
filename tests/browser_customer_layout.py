@@ -13,18 +13,24 @@ from wardbook.web import create_app
 
 
 @pytest.fixture
-def profile_page(tmp_path, fields, request):
+def username():
+    """Use an engineer unless the test supplies another staff name."""
+    return "pacs2"
+
+
+@pytest.fixture
+def profile_page(tmp_path, fields, request, username):
     """Render a customer page and its stylesheet in Chrome."""
     password = secrets.token_urlsafe()
     with open_database(tmp_path / "wardbook.db").begin() as db:
-        add_staff(db, "pacs2", password, "PACS", "2")
+        add_staff(db, username, password, "PACS", "2")
         account = save_account(db, dict(fields, ConcurrentUsers__c=1000000))
         add_asset(db, account, "PACS", "5.0")
         path = f"/customers/{account.Id}"
     with TestClient(
         create_app(tmp_path), headers={"Origin": "http://testserver"}
     ) as client:
-        client.post("/sign-in", data={"username": "pacs2", "password": password})
+        client.post("/sign-in", data={"username": username, "password": password})
         view = getattr(request, "param", "profile")
         paths = {"profile": path, "edit": path + "/edit", "new": "/customers/new"}
         html = client.get(paths[view]).text
@@ -53,30 +59,18 @@ def test_edit_stays_put(profile_page, width):
 
 @pytest.mark.parametrize("width", [390, 560, 736, 737, 1280])
 def test_separator_stays_with_customer(profile_page, width):
-    """The separator cannot start a line on the narrow profile."""
-    profile_page.set_viewport_size({"width": width, "height": 780})
-    heading = profile_page.locator("h1")
-    for name, branch in (("Nile Crest Hospital", "Cairo"), ("W" * 120, "Main")):
-        lines = heading.evaluate(
-            """(heading, [name, branch]) => {
-            const [customer, site] = heading.querySelectorAll("bdi");
-            customer.textContent = name;
-            site.textContent = branch;
-            const text = customer.nextSibling.firstChild;
-            const dot = text.data.indexOf('·');
-            const range = document.createRange();
-            range.selectNodeContents(customer);
-            const last = Array.from(range.getClientRects()).at(-1);
-            range.setStart(text, dot);
-            range.setEnd(text, dot + 1);
-            return [last.top, range.getBoundingClientRect().top];
-        }""",
-            [name, branch],
-        )
-        assert lines[0] == lines[1]
-        assert profile_page.evaluate(
-            "document.documentElement.scrollWidth <= innerWidth"
-        )
+    """Keep the branch in its own labelled field, with no dangling separator."""
+    page = profile_page
+    page.set_viewport_size({"width": width, "height": 780})
+    for name, site in (("Nile Crest Hospital", "Cairo"), ("W" * 120, "Main")):
+        page.locator("h1 bdi").first.evaluate("(e, name) => e.textContent = name", name)
+        assert page.locator("h1").inner_text() == name
+        branch = page.locator('dt:text-is("Branch") + dd bdi')
+        if site == "Main":
+            branch.evaluate("e => e.textContent = 'Main'")
+        assert branch.inner_text() == site
+        assert branch.is_visible()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
 @pytest.mark.parametrize("width", [390, 560, 736, 737, 1280])
@@ -93,9 +87,9 @@ def test_customer_words_stay_whole(profile_page, width):
         split.extend(
             profile_page.locator("h1").evaluate(
                 r"""(heading, name) => {
-                const [customer, site] = heading.querySelectorAll('bdi');
+                const customer = heading.querySelector('bdi');
                 customer.textContent = name;
-                site.textContent = 'Main';
+
                 const range = document.createRange();
                 function line(node, index) {
                     range.setStart(node, index);
@@ -114,10 +108,7 @@ def test_customer_words_stay_whole(profile_page, width):
                         broken.push(match[0]);
                 }
                 measure.remove();
-                const separator = customer.nextSibling.firstChild;
-                if (line(customer.firstChild, name.length - 1) !==
-                    line(separator, separator.data.indexOf('·')))
-                    broken.push(name + ' ·');
+                if (heading.innerText !== name) broken.push(heading.innerText);
                 return broken;
             }""",
                 name,
@@ -143,6 +134,10 @@ def test_users_layout(profile_page, expected, width):
         label = page.get_by_text("Concurrent users", exact=True)
         value = page.get_by_text("1,000,000", exact=True)
     else:
+        name = page.get_by_label("Customer name").bounding_box()
+        branch = page.get_by_label("Branch name").bounding_box()
+        assert (name["y"] == branch["y"]) == (width == 1280)
+        assert (name["x"] == branch["x"]) == (width == 390)
         label = page.locator("label").filter(has_text="Concurrent users")
         value = page.get_by_label("Concurrent users")
         assert label.locator("small").is_visible()
@@ -156,4 +151,24 @@ def test_users_layout(profile_page, expected, width):
         assert element.evaluate("el => el.scrollWidth <= el.clientWidth")
         box = element.bounding_box()
         assert 0 <= box["x"] < box["x"] + box["width"] <= width
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+@pytest.mark.parametrize("username,initial", [("أحمد", "أ"), ("équipe", "É")])
+def test_avatar(profile_page, username, initial):
+    """Read the staff initial and the full bidirectional username."""
+    page = profile_page
+    assert page.locator(".avatar").inner_text() == initial
+    assert page.locator("header bdi").inner_text() == username
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_long_staff_name(profile_page, width):
+    """Keep the wordmark whole while a long username wraps beside it."""
+    page = profile_page
+    page.set_viewport_size({"width": width, "height": 780})
+    page.locator("header bdi").evaluate("e => e.textContent='W'.repeat(120)")
+    assert page.locator(".brand").evaluate(
+        "e => e.clientHeight <= Math.ceil(parseFloat(getComputedStyle(e).lineHeight))"
+    )
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

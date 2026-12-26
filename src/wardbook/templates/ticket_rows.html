@@ -1,11 +1,20 @@
-<ul class="tickets">
+{% if cases %}
+<table aria-label="Tickets">
+  {{ ui.headings(["Ticket number", "Title", "Customer", "Branch", "Product", "Zone", "Status"]) }}
+  <tbody>
   {% for case in cases %}
-  <li>
-    <a href="/tickets/{{ case.CaseNumber }}">{{ case.CaseNumber }} <bdi dir="auto">{{ case.Subject }}</bdi></a>
-    {% if not account %}
-    <span><bdi dir="auto">{{ case.Name }}</bdi> · <bdi dir="auto">{{ case.Site }}</bdi></span>
-    {% endif %}
-    <strong class="status">{{ case.Status }}</strong>
-  </li>
+  <tr>
+    <td data-label="Ticket number">{{ case.CaseNumber }}</td>
+    <td data-label="Title" class="wide"><a href="/tickets/{{ case.CaseNumber }}"><bdi dir="auto">{{ case.Subject }}</bdi></a></td>
+    <td data-label="Customer"><bdi dir="auto">{{ case.Name }}</bdi></td>
+    <td data-label="Branch"><bdi dir="auto">{{ case.Site }}</bdi></td>
+    <td data-label="Product"><span class="product-name">{{ ui.icon(case.Product__c, true) }}{{ case.Product__c }}</span></td>
+    <td data-label="Zone">{{ case.Zone }}</td>
+    <td data-label="Status">{{ ui.pill(case.Status) }}</td>
+  </tr>
   {% endfor %}
-</ul>
+  </tbody>
+</table>
+{% else %}
+  <p class="body">No tickets for this team. Try changing the filters.</p>
+{% endif %}

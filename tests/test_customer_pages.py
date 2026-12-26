@@ -163,8 +163,10 @@ def test_create_active_profile(profile):
     assert profile.status_code == 200
     heading = re.search(r"<h1[^>]*>(.*?)</h1>", profile.text, re.DOTALL)[1]
     names = re.findall(r'<bdi dir="auto">([^<]+)</bdi>', heading)
-    assert [unescape(name) for name in names] == ["École St. John's", "Main"]
-    assert "France (Zone 2)" in profile.text
+    assert [unescape(name) for name in names] == ["École St. John's"]
+    assert '<dt>Branch</dt><dd><bdi dir="auto">Main</bdi></dd>' in profile.text
+    assert "<dt>Country</dt><dd>France</dd>" in profile.text
+    assert "<dt>Zone</dt><dd>Zone 2</dd>" in profile.text
     assert "Active" in profile.text
 
 
@@ -233,12 +235,14 @@ def product(client, page, action="add", **fields):
 def assert_products(page, **expected):
     """Match each displayed name and version before the closed edit form."""
     rows = re.findall(
-        r'<div class="product">\s*<span>([^<]+)</span>\s*'
-        r'<strong dir="auto">([^<]*)</strong>',
+        r'<div class="product [A-Z]+">\s*<svg[^>]*>.*?</svg>\s*'
+        r"<dl><dt>Product</dt><dd>([^<]+)</dd></dl>\s*"
+        r'<dl><dt>Version</dt><dd><bdi dir="auto">([^<]*)</bdi></dd></dl>',
         page.text,
+        re.DOTALL,
     )
     assert sorted(rows) == sorted(expected.items())
-    assert page.text.count('<div class="product">') == len(expected)
+    assert page.text.count('<div class="product ') == len(expected)
 
 
 def test_product_lifecycle(editor, school):
@@ -308,10 +312,15 @@ def test_literal_search(demo, term, expected, count):
     """Match only branches containing the literal case-folded search."""
     page = demo.get("/customers", params={"q": term})
     rows = re.findall(
-        r'href="/customers/(?!new")[^"]+">(.*?)</a>', page.text, re.DOTALL
+        r'<tr>\s*<td [^>]*><a href="/customers/[^"]+">(.*?)</a></td>\s*<td [^>]*>(.*?)</td>',
+        page.text,
+        re.DOTALL,
     )
     assert len(rows) == count
-    assert all(expected in unescape(row) for row in rows)
+    assert all(
+        expected in unescape(branch if expected == "Cairo" else name)
+        for name, branch in rows
+    )
 
 
 def test_database_unavailable(editor, tmp_path):
@@ -370,7 +379,12 @@ def test_failed_edit_keeps_profile(editor, profile, school):
         'value="Egypt" selected' in result.text and 'value="2001-01-01"' in result.text
     )
     saved = editor.get(profile.url).text
-    assert "France (Zone 2)" in saved and "Active" in saved and "Main" in saved
+    assert "<dt>Country</dt><dd>France</dd>" in saved
+    assert (
+        "<dt>Zone</dt><dd>Zone 2</dd>" in saved
+        and "Active" in saved
+        and "Main" in saved
+    )
 
 
 def test_current_team(demo):

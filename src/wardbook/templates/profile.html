@@ -1,32 +1,39 @@
 {% extends "base.html" %}
 {% block title %}{{ account.Name }} · {{ account.Site }}{% endblock %}
 {% block content %}
-<div class="heading">
-  <h1 class="branch-name"><bdi dir="auto">{{ account.Name }}</bdi><span class="separator">&nbsp;·</span> <bdi dir="auto">{{ account.Site }}</bdi> branch</h1>
-  <a href="/customers/{{ account.Id }}/edit">Edit customer</a>
+<div class="card">
+  <div class="head">
+    {{ ui.icon("customer") }}
+    <div>Customer<h1><bdi dir="auto">{{ account.Name }}</bdi></h1></div>
+    <a class="btn" href="/customers/{{ account.Id }}/edit">Edit customer</a>
+  </div>
+  <dl class="key">
+    {{ ui.branch(account, show_zone=true) }}
+    {{ ui.field("Concurrent users", "{:,}".format(account.ConcurrentUsers__c) if account.ConcurrentUsers__c is not none else "unknown") }}
+  </dl>
 </div>
 {% if rejected %}
-<p>Unsaved product details for <bdi dir="auto">{{ rejected.Product__c }}</bdi>
-  {% if rejected.action != "remove" %} · Version <bdi dir="auto">{{ rejected.Version__c or "unknown" }}</bdi>{% endif %}
-</p>
+<section class="card">
+  <h2>Unsaved product details for <bdi dir="auto">{{ rejected.Product__c }}</bdi></h2>
+  {% if rejected.action != "remove" %}
+  <dl class="fields">{{ ui.field("Version", ui.value(rejected.Version__c or "unknown")) }}</dl>
+  {% endif %}
+</section>
 {% endif %}
-<dl>
-  <dt>Country</dt>
-  <dd>{{ account.BillingCountry }} ({{ account.Zone__c }})</dd>
-  <dt>Service contract</dt>
-  <dd>{% include "contract.html" %}</dd>
-  <dt>Concurrent users</dt>
-  <dd>{{ "{:,}".format(account.ConcurrentUsers__c) if account.ConcurrentUsers__c is not none else "unknown" }}</dd>
-  <dt>Products</dt>
-  <dd>
+<div class="cols">
+  <section class="card">
+    <h2>Products</h2>
+    {% if available %}{% include "add_product.html" %}{% endif %}
+    <div class="products">
     {% for name, asset in installed.items() %}
       {% set editing = form.action == "change" and form.Product__c == name %}
-      <div class="product">
-        <span>{{ name }}</span>
-        <strong dir="auto">{{ asset.Version__c or "unknown" }}</strong>
+      <div class="product {{ name }}">
+        {{ ui.icon(name) }}
+        <dl><dt>Product</dt><dd>{{ name }}</dd></dl>
+        <dl><dt>Version</dt><dd><bdi dir="auto">{{ asset.Version__c or "unknown" }}</bdi></dd></dl>
         <details{% if editing %} open{% endif %}>
-          <summary aria-label="Edit {{ name }} version">Edit</summary>
-          <form method="post" class="sheet">
+          <summary aria-label="Edit {{ name }} version">Edit version</summary>
+          <form method="post" class="stack">
             <input type="hidden" name="revision" value="{{ revision }}">
             <input type="hidden" name="Product__c" value="{{ name }}">
             <label>{{ name }} version (leave blank if unsure)
@@ -42,19 +49,27 @@
         </form>
       </div>
     {% else %}
-      <p>No products yet. Choose Add product to record a version.</p>
+      <p class="wide">No products yet. Choose Add product to record a version.</p>
     {% endfor %}
-    {% if available %}
-      {% include "add_product.html" %}
-    {% endif %}
-  </dd>
-  <dt>Tickets</dt>
-  <dd>
+    </div>
+  </section>
+  <section class="card">
+    <h2>{{ ui.icon("ticket", true) }} Tickets</h2>
     {% if cases %}
-      {% include "ticket_rows.html" %}
+    <ul class="related">
+      {% for case in cases %}
+      <li>
+        <a href="/tickets/{{ case.CaseNumber }}"><bdi dir="auto">{{ case.Subject }}</bdi></a>
+        <dl>
+          {{ ui.field("Ticket number", case.CaseNumber) }}
+          {{ ui.field("Status", ui.pill(case.Status)) }}
+        </dl>
+      </li>
+      {% endfor %}
+    </ul>
     {% else %}
-      No tickets for this branch. <a href="/tickets">View team tickets</a>
+    <p class="body">No tickets for this branch. <a href="/tickets">View team tickets</a></p>
     {% endif %}
-  </dd>
-</dl>
+  </section>
+</div>
 {% endblock %}

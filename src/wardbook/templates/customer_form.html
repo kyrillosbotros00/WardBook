@@ -1,8 +1,8 @@
 {% extends "base.html" %}
 {% block title %}{{ "Edit" if account else "Add" }} customer{% endblock %}
 {% block content %}
-<form method="post" class="sheet">
-  <h1>{{ self.title() }}</h1>
+<form method="post" class="card sheet fields">
+  <div class="head wide">{{ ui.icon("customer") }}<h1>{{ self.title() }}</h1></div>
   {% if account and not conflict %}<input type="hidden" name="revision" value="{{ revision }}">{% endif %}
   <label>Customer name<input name="Name" dir="auto" value="{{ values.Name }}" required></label>
   <label>Branch name<input name="Site" dir="auto" value="{{ values.Site }}" required></label>
@@ -22,9 +22,9 @@
   </label>
   <label>Concurrent users (optional)<br>
     <small>How many people can use the products here at once? Use digits only.</small>
-    <input name="ConcurrentUsers__c" inputmode="numeric" value="{{ values.ConcurrentUsers__c or '' }}">
+    <input name="ConcurrentUsers__c" dir="auto" inputmode="numeric" value="{{ values.ConcurrentUsers__c or '' }}">
   </label>
-  <div class="actions">
+  <div class="actions wide">
     {% if conflict %}
     <a href="/customers/{{ account.Id }}">Review current profile</a>
     {% else %}

@@ -1,0 +1,70 @@
+{# Shared record fields, contract dates and artwork. #}
+{% macro field(label, text) -%}
+<div><dt>{{ label }}</dt><dd>{{ text }}</dd></div>
+{%- endmacro %}
+
+{% macro value(text) -%}
+<bdi dir="auto">{{ (text or "").strip() or "Unknown" }}</bdi>
+{%- endmacro %}
+
+{% macro customer(account) -%}
+<a href="/customers/{{ account.Id }}"><bdi dir="auto">{{ account.Name }}</bdi></a>
+{%- endmacro %}
+
+{% macro pill(status) -%}
+<strong class="status {{ status|replace(' ', '-') }}">{{ status }}</strong>
+{%- endmacro %}
+
+{% macro contract(account) -%}
+{{ pill("Active" if account.ContractActive__c else "Expired") }}
+{%- endmacro %}
+
+{% macro deadline(account) -%}
+<time datetime="{{ account.ContractEndDate__c }}">{{ account.ContractEndDate__c.strftime('%d %b %Y') }}</time>
+{%- endmacro %}
+
+{% macro branch(account, show_zone=false) %}
+{{ field("Branch", value(account.Site)) }}
+{{ field("Country", account.BillingCountry) }}
+{% if show_zone %}{{ field("Zone", account.Zone__c) }}{% endif %}
+{{ field("Contract status", contract(account)) }}
+{{ field("Contract end date", deadline(account)) }}
+{% endmacro %}
+
+{% macro headings(labels) %}
+<thead><tr>{% for label in labels %}<th scope="col">{{ label }}</th>{% endfor %}</tr></thead>
+{% endmacro %}
+
+{% macro brand() %}
+<svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+  <rect width="32" height="32" rx="8" fill="currentColor"/>
+  <path d="M7 9l4.5 14L16 12l4.5 11L25 9" fill="none" stroke="white"
+        stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+<span class="brand">WardBook</span>
+{% endmacro %}
+
+{% set paths = {
+  "ticket": "M3 6H21V10a2 2 0 0 0 0 4V18H3V14a2 2 0 0 0 0-4ZM14 7v2m0 2v2m0 2v2",
+  "customer": "M4 21V6l8-3 8 3v15M2 21h20M12 8v6M9 11h6M10 21v-3h4v3",
+  "PACS": "M8 3h13v13H8ZM5 7v12h12M14 6v7m-3-4h6",
+  "RIS": "M4 5h16v15H4ZM4 10h16M8 3v4M16 3v4M8 14h5",
+  "ERP": "M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6",
+} %}
+{% macro icon(name, small=false) -%}
+<svg class="icon {{ name }}{% if small %} small{% endif %}" aria-hidden="true"
+     viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+     stroke-linecap="round" stroke-linejoin="round"><path d="{{ paths[name] }}"/></svg>
+{%- endmacro %}
+
+{% macro band() %}
+<div class="band" aria-hidden="true">
+  <svg viewBox="-460 -320 920 640" fill="none" stroke="white" stroke-opacity=".3">
+    {% for i in range(2, 20) %}
+    <path transform="rotate({{ i - 10 }}) scale({{ i / 19 }})"
+          vector-effect="non-scaling-stroke"
+          d="M408 0C386 158 302 269 116 270S-210 315-377 142S-413-127-220-204S5-326 175-260S433-152 408 0Z"/>
+    {% endfor %}
+  </svg>
+</div>
+{% endmacro %}

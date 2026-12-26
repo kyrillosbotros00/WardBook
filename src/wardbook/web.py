@@ -287,7 +287,9 @@ def customers(request: Request, q: str = ""):
     term = q.strip().casefold()
     with request.app.state.sessions() as db:
         rows = db.execute(
-            select(Account, Country.Zone).join(Country).order_by(Account._branch_key)
+            select(Account, Country.Zone)
+            .outerjoin(Country)
+            .order_by(Account._branch_key)
         )
         matches = [
             (row, zone)
@@ -508,7 +510,7 @@ def ticket_rows(db, account_id=None, **filters):
     )
     if account_id is None:
         if not filters.get("zone"):
-            query = query.join(Case.account).join(Country)
+            query = query.join(Case.account).outerjoin(Country)
         query = query.add_columns(
             Account.Name, Account.Site, Case.Product__c, Country.Zone
         )

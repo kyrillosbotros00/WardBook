@@ -14,7 +14,7 @@
 !src/wardbook/static/style.css
 !src/wardbook/templates/add_product.html
 !src/wardbook/templates/base.html
-!src/wardbook/templates/contract.html
+!src/wardbook/templates/parts.html
 !src/wardbook/templates/customer_form.html
 !src/wardbook/templates/customers.html
 !src/wardbook/templates/error.html

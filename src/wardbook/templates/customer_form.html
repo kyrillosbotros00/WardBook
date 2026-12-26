@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ "Edit" if account else "Add" }} customer{% endblock %}
 {% block content %}
-<form method="post" class="card sheet fields">
+<form method="post" class="card sheet fields"{% if account %} autocomplete="off"{% endif %}>
   <div class="head wide">{{ ui.icon("customer") }}<h1>{{ self.title() }}</h1></div>
   {% if account and not conflict %}<input type="hidden" name="revision" value="{{ revision }}">{% endif %}
   <label>Customer name<input name="Name" dir="auto" value="{{ values.Name }}" required></label>

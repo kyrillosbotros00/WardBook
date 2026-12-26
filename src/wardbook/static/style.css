@@ -262,6 +262,9 @@ table:first-child th:last-child { border-top-right-radius: .5rem; }
 th { text-align: start; font-weight: 600; background: #fafafa; }
 th, td { padding: .6rem 1rem; border-top: var(--rule); }
 @media (width > 48rem) {
+  th, td { overflow-wrap: normal; padding-inline: clamp(.5rem, 2vw - .6rem, 1rem); }
+  td bdi { overflow-wrap: anywhere; }
+  time, td[data-label="Zone"] { white-space: nowrap; }
   tbody tr:hover td { background: #f3f7fd; }
   tbody tr:last-child td:first-child { border-bottom-left-radius: .5rem; }
   tbody tr:last-child td:last-child { border-bottom-right-radius: .5rem; }

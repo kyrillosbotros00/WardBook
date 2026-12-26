@@ -9,7 +9,7 @@
     <td data-label="Customer"><bdi dir="auto">{{ case.Name }}</bdi></td>
     <td data-label="Branch"><bdi dir="auto">{{ case.Site }}</bdi></td>
     <td data-label="Product"><span class="product-name">{{ ui.icon(case.Product__c, true) }}{{ case.Product__c }}</span></td>
-    <td data-label="Zone">{{ case.Zone }}</td>
+    <td data-label="Zone">{{ case.Zone or "unknown" }}</td>
     <td data-label="Status">{{ ui.pill(case.Status) }}</td>
   </tr>
   {% endfor %}

@@ -604,3 +604,26 @@ def test_stored_chat(engineer, chat):
     assert re.findall('<div dir="auto">(.*?)</div>', transcript) == chat.replace(
         "\r\n", "\n"
     ).split("\n")
+
+
+@pytest.mark.parametrize(
+    "path", ["/customers?q=Beirut", "/tickets", "/tickets?product=PACS"]
+)
+def test_removed_country(login, path):
+    """Keep the branch and its ticket visible when their zone disappears."""
+    from wardbook.models import Country
+
+    client, _ = login("manager")
+    with client.app.state.sessions.begin() as db:
+        db.delete(db.get(Country, "Lebanon"))
+    page = client.get(path)
+    assert page.status_code == 200
+    (row,) = [
+        r for r in re.findall("<tr>(.*?)</tr>", page.text, re.DOTALL) if "Beirut" in r
+    ]
+    assert 'data-label="Zone">unknown</td>' in row
+    if path.startswith("/tickets"):
+        assert BEIRUT in row
+        assert BEIRUT not in client.get("/tickets?zone=Zone+2").text
+    else:
+        assert "Lebanon" in row

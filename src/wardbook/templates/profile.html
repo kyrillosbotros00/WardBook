@@ -33,7 +33,7 @@
         <dl><dt>Version</dt><dd><bdi dir="auto">{{ asset.Version__c or "unknown" }}</bdi></dd></dl>
         <details{% if editing %} open{% endif %}>
           <summary aria-label="Edit {{ name }} version">Edit version</summary>
-          <form method="post" class="stack">
+          <form method="post" autocomplete="off" class="stack">
             <input type="hidden" name="revision" value="{{ revision }}">
             <input type="hidden" name="Product__c" value="{{ name }}">
             <label>{{ name }} version (leave blank if unsure)
@@ -42,7 +42,7 @@
             <button name="action" value="change">Save version</button>
           </form>
         </details>
-        <form method="post">
+        <form method="post" autocomplete="off">
           <input type="hidden" name="revision" value="{{ revision }}">
           <input type="hidden" name="Product__c" value="{{ name }}">
           <button class="plain" name="action" value="remove" aria-label="Remove {{ name }}">Remove</button>

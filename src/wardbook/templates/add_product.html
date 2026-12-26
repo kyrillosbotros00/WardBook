@@ -1,6 +1,6 @@
 <details{% if form.action == "add" %} open{% endif %}>
   <summary class="btn">Add product</summary>
-  <form method="post" class="sheet">
+  <form method="post" autocomplete="off" class="sheet">
     <input type="hidden" name="revision" value="{{ revision }}">
     <label>Product
       <select name="Product__c" required>

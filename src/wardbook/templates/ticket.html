@@ -95,7 +95,7 @@
       <p class="body"><a href="/tickets/{{ case.CaseNumber }}">Review current ticket</a></p>
       {% else %}
       <h2>Update ticket</h2>
-      <form method="post" id="update" class="body stack">
+      <form method="post" id="update" autocomplete="off" class="body stack">
         <input type="hidden" name="revision" value="{{ revision }}">
         <label>Type
           <select name="Type">

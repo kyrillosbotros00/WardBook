@@ -496,21 +496,72 @@ def test_back_after_another_tab_edits_profile(browser_page, product):
 
 
 @pytest.mark.parametrize("path", ["/customers", "/tickets"])
-def test_long_record_keeps_short_headings_readable(browser_page, path):
+@pytest.mark.parametrize("width", [769, 900, 1024, 1280])
+def test_long_record_keeps_short_headings_readable(browser_page, path, width):
     """One long row must not turn Zone into a vertical stack of letters."""
     page = browser_page
-    page.set_viewport_size({"width": 1280, "height": 960})
+    page.set_viewport_size({"width": width, "height": 960})
     page.goto(path)
     page.locator("tbody tr").first.locator("bdi").evaluate_all(
         "els => els.forEach(e => e.textContent = 'W'.repeat(250))"
     )
     fits(page)
     zone = page.get_by_role("columnheader", name="Zone")
-    assert zone.evaluate("""e => {
+    assert (
+        zone.evaluate("""e => {
         const range = document.createRange()
         range.selectNodeContents(e)
         return range.getClientRects().length
-    }""") == 1
+    }""")
+        == 1
+    )
+
+    broken = page.locator("th, td:not(:has(bdi))").evaluate_all(r"""cells => {
+        const range = document.createRange()
+        const broken = []
+        for (const cell of cells) {
+            const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT)
+            while (walker.nextNode()) {
+                const node = walker.currentNode
+                for (const word of node.data.matchAll(/\S+/g)) {
+                    range.setStart(node, word.index)
+                    range.setEnd(node, word.index + word[0].length)
+                    if (range.getClientRects().length !== 1) broken.push(word[0])
+                }
+            }
+        }
+        return broken
+    }""")
+    assert not broken
+
+
+@pytest.mark.parametrize("browser_page", ["manager"], indirect=True, scope="function")
+def test_product_forms_after_back(browser_page):
+    """A restored add draft must not follow a changed product selection."""
+    page = browser_page
+    page.goto("/customers?q=Beirut")
+    path = page.locator("tbody a").get_attribute("href")
+    page.goto(path)
+    page.locator(".card > details > summary").click()
+    page.locator("select[name=Product__c]").select_option("ERP")
+    page.locator(".card > details input[name=Version__c]").fill("7.0")
+    page.locator("nav a").first.click()
+    other = page.context.new_page()
+    other.goto(path)
+    other.locator(".card > details > summary").click()
+    other.locator("select[name=Product__c]").select_option("ERP")
+    other.locator(".card > details input[name=Version__c]").fill("9.0")
+    other.locator("button[value=add]").click()
+    other.locator(".product.ERP").wait_for()
+    other.close()
+    page.go_back()
+    assert page.locator("select[name=Product__c]").input_value() == "RIS"
+    assert page.locator(".card > details input[name=Version__c]").input_value() == ""
+    assert fields_in(page.locator(".product.ERP"))["Version"] == "9.0"
+    page.get_by_role("button", name="Remove PACS").click()
+    page.locator(".product.ERP").wait_for()
+    assert not page.locator(".product.PACS").count()
+    assert fields_in(page.locator(".product.ERP"))["Version"] == "9.0"
 
 
 def contrast(page):
